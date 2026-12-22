@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Win vs Linux Rendering &amp; Font Diff Probe</title>
+<style>
+  body { margin: 0; padding: 8px; background: #fff; color: #000; }
+  .measure-span {
+    position: absolute;
+    left: -99999px;
+    top: 0;
+    white-space: nowrap;
+    line-height: normal;
+    letter-spacing: normal;
+    font-weight: 400;
+    font-style: normal;
+  }
+  .wrap-box {
+    position: absolute;
+    left: -99999px;
+    top: 0;
+    line-height: normal;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+(async function runProbe() {
+  async function sha256Bytes(bytes) {
+    const buf = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  async function sha256Text(str) {
+    return sha256Bytes(new TextEncoder().encode(str));
+  }
+
+  const stage = document.getElementById("stage");
+  const FONTS = [
+    "Segoe UI", "Segoe UI Emoji", "Arial", "Times New Roman", "Consolas",
+    "Calibri", "Cambria", "Verdana", "Georgia", "Tahoma",
+    "Trebuchet MS", "Comic Sans MS", "Impact", "Courier New",
+    "Microsoft Sans Serif", "Palatino Linotype", "Segoe Print", "Segoe Script",
+    "Gabriola", "Yu Gothic", "Meiryo", "Malgun Gothic",
+    "sans-serif", "serif", "monospace", "system-ui", "emoji", "cursive", "fantasy"
+  ];
+  const SIZES = [16, 36, 72];
+  const STR_MMLI = "mmmmmmmmmmlli";
+  const STR_PAN = "The quick brown fox jumps over the lazy dog 0123456789";
+  const STR_EMOJI = "😀🚀🔥👍🇺🇸";
+  const WRAP_TEXT = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs! Sphinx of black quartz, judge my vow — 1234567890.";
+
+  // 1. DOM Font Rects + Line Wrap + Canvas measureText
+  const domFonts = {};
+  const textMetrics = {};
+  const wrapTests = {};
+
+  const mCanvas = document.createElement("canvas");
+  mCanvas.width = 400;
+  mCanvas.height = 100;
+  const mCtx = mCanvas.getContext("2d");
+
+  const GENERICS = new Set(["sans-serif", "serif", "monospace", "system-ui", "emoji", "cursive", "fantasy"]);
+  const fmtFont = (fam) => GENERICS.has(fam) ? fam : `"${fam}"`;
+
+  for (const fam of FONTS) {
+    domFonts[fam] = {};
+    textMetrics[fam] = {};
+    const cssFam = fmtFont(fam);
+    for (const sz of SIZES) {
+      // DOM span rect (mmmmmmmmmmlli, pangram, emoji)
+      const measureDom = (txt) => {
+        const el = document.createElement("span");
+        el.className = "measure-span";
+        el.style.fontFamily = cssFam;
+        el.style.fontSize = sz + "px";
+        el.textContent = txt;
+        stage.appendChild(el);
+        const r = el.getBoundingClientRect();
+        const res = { w: Number(r.width.toFixed(4)), h: Number(r.height.toFixed(4)) };
+        el.remove();
+        return res;
+      };
+      domFonts[fam][sz] = {
+        mmli: measureDom(STR_MMLI),
+        pan: measureDom(STR_PAN),
+        ...(fam.includes("Emoji") || fam === "emoji" || fam === "Segoe UI" ? { emoji: measureDom(STR_EMOJI) } : {}),
+      };
+
+      // Canvas measureText
+      mCtx.font = `${sz}px ${cssFam}`;
+      const tm = mCtx.measureText(STR_MMLI);
+      const tmPan = mCtx.measureText(STR_PAN);
+      textMetrics[fam][sz] = {
+        w: Number(tm.width.toFixed(6)),
+        panW: Number(tmPan.width.toFixed(6)),
+        abL: Number((tm.actualBoundingBoxLeft ?? 0).toFixed(4)),
+        abR: Number((tm.actualBoundingBoxRight ?? 0).toFixed(4)),
+        abAsc: Number((tm.actualBoundingBoxAscent ?? 0).toFixed(4)),
+        abDesc: Number((tm.actualBoundingBoxDescent ?? 0).toFixed(4)),
+        fbAsc: Number((tm.fontBoundingBoxAscent ?? 0).toFixed(4)),
+        fbDesc: Number((tm.fontBoundingBoxDescent ?? 0).toFixed(4)),
+        emAsc: Number((tm.emHeightAscent ?? 0).toFixed(4)),
+        emDesc: Number((tm.emHeightDescent ?? 0).toFixed(4)),
+      };
+    }
+
+    // Line-wrap tests at 16px in 300px and 500px boxes
+    if (["Segoe UI", "Arial", "Times New Roman", "Consolas", "Calibri", "Verdana", "Georgia", "Tahoma", "sans-serif", "serif", "monospace", "system-ui"].includes(fam)) {
+      wrapTests[fam] = {};
+      for (const boxW of [300, 500]) {
+        const box = document.createElement("div");
+        box.className = "wrap-box";
+        box.style.width = boxW + "px";
+        box.style.fontFamily = cssFam;
+        box.style.fontSize = "16px";
+        const inner = document.createElement("span");
+        inner.textContent = WRAP_TEXT;
+        box.appendChild(inner);
+        stage.appendChild(box);
+        const br = box.getBoundingClientRect();
+        const rects = Array.from(inner.getClientRects()).map(r => ({
+          w: Number(r.width.toFixed(3)),
+          h: Number(r.height.toFixed(3)),
+        }));
+        wrapTests[fam][boxW] = {
+          boxH: Number(br.height.toFixed(3)),
+          lines: rects.length,
+          lineWidths: rects.map(r => r.w),
+        };
+        box.remove();
+      }
+    }
+  }
+
+  // 2. CSS System Fonts (caption, icon, menu, message-box, small-caption, status-bar)
+  const systemFonts = {};
+  for (const kw of ["caption", "icon", "menu", "message-box", "small-caption", "status-bar"]) {
+    const el = document.createElement("span");
+    el.className = "measure-span";
+    el.style.font = kw;
+    el.textContent = STR_MMLI;
+    stage.appendChild(el);
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    systemFonts[kw] = {
+      fontFamily: cs.fontFamily,
+      fontSize: cs.fontSize,
+      fontWeight: cs.fontWeight,
+      w: Number(r.width.toFixed(4)),
+      h: Number(r.height.toFixed(4)),
+    };
+    el.remove();
+  }
+
+  // 3. Canvas 2D Rasterization Analysis (BOTH alpha: true AND alpha: false!)
+  async function analyzeCanvasText(alphaOpt) {
+    const c = document.createElement("canvas");
+    c.width = 420;
+    c.height = 110;
+    const ctx = c.getContext("2d", { alpha: alphaOpt });
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = "#000000";
+    ctx.font = '14px "Segoe UI"';
+    ctx.fillText("Cwm fjordbank glyphs vext quiz, 1234567890", 8, 24);
+    ctx.font = '16px "Arial"';
+    ctx.fillText("Cwm fjordbank glyphs vext quiz, 1234567890", 8, 52);
+    ctx.font = '24px "Times New Roman"';
+    ctx.fillText("Quick brown fox — 72pt", 8, 86);
+    const img = ctx.getImageData(0, 0, c.width, c.height);
+    const d = img.data;
+    let nonBg = 0, colored = 0, grayEdge = 0, black = 0, edgeLumaSum = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (r === 255 && g === 255 && b === 255) continue;
+      nonBg++;
+      if (r === 0 && g === 0 && b === 0) {
+        black++;
+      } else {
+        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        edgeLumaSum += luma;
+        if (r !== g || g !== b) colored++;
+        else grayEdge++;
+      }
+    }
+    const edgeCount = colored + grayEdge;
+    return {
+      alpha: alphaOpt,
+      nonBg,
+      black,
+      coloredRgb: colored,
+      grayEdge,
+      colorRatio: edgeCount > 0 ? Number((colored / edgeCount).toFixed(4)) : 0,
+      avgEdgeLuma: edgeCount > 0 ? Number((edgeLumaSum / edgeCount).toFixed(2)) : 0,
+      rgbaSha256: await sha256Bytes(new Uint8Array(d.buffer, d.byteOffset, d.byteLength)),
+      dataUrlSha256: await sha256Text(c.toDataURL()),
+    };
+  }
+
+  const canvasText = {
+    alphaTrue: await analyzeCanvasText(true),
+    alphaFalse: await analyzeCanvasText(false),
+  };
+
+  // Classic FPJS-like mixed canvas (emoji + text + shapes)
+  const fpCanvas = document.createElement("canvas");
+  fpCanvas.width = 240;
+  fpCanvas.height = 60;
+  const fctx = fpCanvas.getContext("2d");
+  fctx.textBaseline = "alphabetic";
+  fctx.fillStyle = "#f60";
+  fctx.fillRect(100, 1, 62, 20);
+  fctx.fillStyle = "#069";
+  fctx.font = "11pt no-real-font-123";
+  fctx.fillText("Cwm fjordbank gly 😃", 2, 15);
+  fctx.fillStyle = "rgba(102, 204, 0, 0.2)";
+  fctx.font = "18pt Arial";
+  fctx.fillText("Cwm fjordbank gly 😃", 4, 45);
+  const fpCanvasSha = await sha256Text(fpCanvas.toDataURL());
+
+  // 4. WebGL2 Caps & Shader Precision
+  let webgl2 = null;
+  try {
+    const gc = document.createElement("canvas");
+    gc.width = 64; gc.height = 64;
+    const gl = gc.getContext("webgl2");
+    if (gl) {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+      const shaderPrec = {};
+      for (const [stName, st] of [["VS", gl.VERTEX_SHADER], ["FS", gl.FRAGMENT_SHADER]]) {
+        for (const [ptName, pt] of [
+          ["LOW_FLOAT", gl.LOW_FLOAT], ["MEDIUM_FLOAT", gl.MEDIUM_FLOAT], ["HIGH_FLOAT", gl.HIGH_FLOAT],
+          ["LOW_INT", gl.LOW_INT], ["MEDIUM_INT", gl.MEDIUM_INT], ["HIGH_INT", gl.HIGH_INT],
+        ]) {
+          const p = gl.getShaderPrecisionFormat(st, pt);
+          shaderPrec[`${stName}_${ptName}`] = p ? [p.rangeMin, p.rangeMax, p.precision] : null;
+        }
+      }
+      webgl2 = {
+        vendor: gl.getParameter(gl.VENDOR),
+        renderer: gl.getParameter(gl.RENDERER),
+        unmaskedVendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : null,
+        unmaskedRenderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+        aliasedLineWidthRange: Array.from(gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE) || []),
+        aliasedPointSizeRange: Array.from(gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) || []),
+        maxTransformFeedbackInterleavedComponents: gl.getParameter(gl.MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS),
+        maxAnisotropy: aniso ? gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : null,
+        debugShadersExt: Boolean(gl.getExtension("WEBGL_debug_shaders")),
+        shaderPrecision: shaderPrec,
+      };
+    }
+  } catch (e) {
+    webgl2 = { error: String(e) };
+  }
+
+  // 5. Math.* 15-point FPJS vector
+  const mathFp = {
+    acos: Math.acos(0.123124234234234242),
+    acosh: Math.acosh(1e308),
+    asin: Math.asin(0.123124234234234242),
+    asinh: Math.asinh(1),
+    atanh: Math.atanh(0.5),
+    expm1: Math.expm1(1),
+    cbrt: Math.cbrt(100),
+    log1p: Math.log1p(10),
+    sinh: Math.sinh(1),
+    cosh: Math.cosh(10),
+    tanh: Math.tanh(1),
+    tan: Math.tan(-1e300),
+    sin: Math.sin(-1e300),
+    cos: Math.cos(-1e300),
+    powPi: Math.pow(Math.PI, -100),
+  };
+
+  // 6. OfflineAudioContext FPJS hash
+  let audioFp = null;
+  try {
+    const AudioCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const ctx = new AudioCtx(1, 5000, 44100);
+    const osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.value = 10000;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -50;
+    comp.knee.value = 40;
+    comp.ratio.value = 12;
+    comp.attack.value = 0;
+    comp.release.value = 0.25;
+    osc.connect(comp);
+    comp.connect(ctx.destination);
+    osc.start(0);
+    const buf = await ctx.startRendering();
+    const ch = buf.getChannelData(0);
+    let sum = 0;
+    for (let i = 4500; i < 5000; i++) sum += Math.abs(ch[i]);
+    audioFp = { sum4500_5000: sum, sample4500: ch[4500], sample4999: ch[4999] };
+  } catch (e) {
+    audioFp = { error: String(e) };
+  }
+
+  // 7. EME probe
+  const eme = {};
+  for (const ks of ["com.widevine.alpha", "com.microsoft.playready", "com.microsoft.playready.recommendation"]) {
+    try {
+      await navigator.requestMediaKeySystemAccess(ks, [{
+        initDataTypes: ["cenc"],
+        videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }],
+      }]);
+      eme[ks] = true;
+    } catch {
+      eme[ks] = false;
+    }
+  }
+
+  window.__PROBE_RESULT__ = {
+    meta: {
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      dpr: window.devicePixelRatio,
+      screen: { w: screen.width, h: screen.height, aw: screen.availWidth, ah: screen.availHeight },
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+      language: navigator.language,
+      languages: navigator.languages,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+    },
+    domFonts,
+    textMetrics,
+    wrapTests,
+    systemFonts,
+    canvasText,
+    fpCanvasSha,
+    webgl2,
+    mathFp,
+    audioFp,
+    eme,
+  };
+  document.title = "PROBE_DONE";
+})();
+</script>
+</body>
+</html>

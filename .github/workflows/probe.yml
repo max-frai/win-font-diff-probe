@@ -1,0 +1,34 @@
+name: Windows Chrome Font & Rendering Reference Probe
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install playwright-core
+        run: npm install --no-save playwright-core
+      - name: Check Windows & Chrome versions
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          (Get-Item "C:\Program Files\Google\Chrome\Application\chrome.exe").VersionInfo.ProductVersion
+      - name: Run headless=new probe
+        run: node run_probe.mjs headless probe-${{ matrix.os }}-headless.json
+      - name: Run headed probe (real Windows desktop DirectWrite/ClearType)
+        run: node run_probe.mjs headed probe-${{ matrix.os }}-headed.json
+      - name: Upload probe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.os }}
+          path: probe-${{ matrix.os }}-*.json
