@@ -1,0 +1,251 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>RUNNING</title></head>
+<body>
+<script>
+(async () => {
+  // 1. CSS System Colors
+  const sysColorNames = [
+    "ActiveText","ButtonBorder","ButtonFace","ButtonText","Canvas","CanvasText",
+    "Field","FieldText","GrayText","Highlight","HighlightText","LinkText",
+    "Mark","MarkText","VisitedText","AccentColor","AccentColorText"
+  ];
+  const sysColors = {};
+  const cd = document.createElement("div");
+  document.body.appendChild(cd);
+  for (const c of sysColorNames) {
+    cd.style.color = "";
+    cd.style.color = c;
+    sysColors[c] = getComputedStyle(cd).color;
+  }
+  cd.remove();
+
+  // 2. CSS Media Queries
+  const mqList = [
+    "(prefers-color-scheme: light)","(prefers-color-scheme: dark)",
+    "(prefers-contrast: no-preference)","(prefers-contrast: more)","(prefers-contrast: less)",
+    "(forced-colors: none)","(forced-colors: active)",
+    "(inverted-colors: none)","(inverted-colors: inverted)",
+    "(color-gamut: srgb)","(color-gamut: p3)","(color-gamut: rec2020)",
+    "(dynamic-range: standard)","(dynamic-range: high)",
+    "(pointer: fine)","(pointer: coarse)","(any-pointer: fine)","(any-pointer: coarse)",
+    "(hover: hover)","(any-hover: hover)","(monochrome: 0)","(prefers-reduced-motion: no-preference)"
+  ];
+  const mediaQueries = Object.fromEntries(mqList.map(q => [q, matchMedia(q).matches]));
+
+  // 3. Scrollbar geometry
+  const sb = document.createElement("div");
+  sb.style.cssText = "width:100px;height:100px;overflow:scroll;position:absolute;top:-9999px;";
+  document.body.appendChild(sb);
+  const scrollbar = { v: sb.offsetWidth - sb.clientWidth, h: sb.offsetHeight - sb.clientHeight };
+  sb.remove();
+
+  // 4. Navigator & UA-CH
+  let uaHigh = null;
+  try {
+    uaHigh = await navigator.userAgentData.getHighEntropyValues([
+      "architecture","bitness","brands","formFactors","fullVersionList",
+      "mobile","model","platform","platformVersion","uaFullVersion","wow64"
+    ]);
+  } catch (e) { uaHigh = { err: String(e) }; }
+  const nav = {
+    userAgent: navigator.userAgent,
+    appVersion: navigator.appVersion,
+    platform: navigator.platform,
+    vendor: navigator.vendor,
+    productSub: navigator.productSub,
+    oscpu: navigator.oscpu ?? null,
+    pdfViewerEnabled: navigator.pdfViewerEnabled,
+    cookieEnabled: navigator.cookieEnabled,
+    languages: navigator.languages,
+    language: navigator.language,
+    maxTouchPoints: navigator.maxTouchPoints,
+    doNotTrack: navigator.doNotTrack,
+    plugins: Array.from(navigator.plugins || []).map(p => p.name),
+    mimeTypes: Array.from(navigator.mimeTypes || []).map(m => m.type),
+    uaLow: navigator.userAgentData ? { brands: navigator.userAgentData.brands, mobile: navigator.userAgentData.mobile, platform: navigator.userAgentData.platform } : null,
+    uaHigh,
+  };
+
+  // 5. Global & navigator API presence
+  const navApiNames = [
+    "bluetooth","clipboard","contacts","credentials","devicePosture","geolocation",
+    "gpu","hid","ink","keyboard","locks","managed","mediaCapabilities","mediaDevices",
+    "mediaSession","nfc","permissions","presentation","scheduling","serial","serviceWorker",
+    "share","storage","usb","userActivation","virtualKeyboard","wakeLock","webdriver",
+    "windowControlsOverlay","xr","ml","adAuctionComponents","deprecatedReplaceInURN",
+    "joinAdInterestGroup","runAdAuction","getBattery","getGamepads","vibrate"
+  ];
+  const navApis = Object.fromEntries(navApiNames.map(k => [k, k in navigator]));
+  const winApiNames = [
+    "chrome","EyeDropper","FontData","queryLocalFonts","showOpenFilePicker",
+    "showSaveFilePicker","showDirectoryPicker","LaunchQueue","launchQueue",
+    "BarcodeDetector","FaceDetector","TextDetector","SpeechRecognition",
+    "webkitSpeechRecognition","speechSynthesis","Bluetooth","USB","HID","Serial",
+    "NDEFReader","DigitalGoodsService","getDigitalGoodsService","SharedWorker",
+    "PaymentRequest","ApplePaySession","TouchEvent","ontouchstart","DocumentPictureInPicture",
+    "documentPictureInPicture","cookieStore","navigation","scheduler","trustedTypes"
+  ];
+  const winApis = Object.fromEntries(winApiNames.map(k => [k, k in window]));
+  const chromeKeys = window.chrome ? Object.keys(window.chrome).sort() : null;
+
+  // 6. Intl & supportedValuesOf
+  const intl = {
+    dtf: Intl.DateTimeFormat().resolvedOptions(),
+    nf: Intl.NumberFormat().resolvedOptions(),
+    col: Intl.Collator().resolvedOptions(),
+    calendars: Intl.supportedValuesOf ? Intl.supportedValuesOf("calendar").length : -1,
+    collations: Intl.supportedValuesOf ? Intl.supportedValuesOf("collation").length : -1,
+    currencies: Intl.supportedValuesOf ? Intl.supportedValuesOf("currency").length : -1,
+    numberingSystems: Intl.supportedValuesOf ? Intl.supportedValuesOf("numberingSystem").length : -1,
+    timeZones: Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone").length : -1,
+    units: Intl.supportedValuesOf ? Intl.supportedValuesOf("unit").length : -1,
+  };
+
+  // 7. Fonts detection (standard FPJS + Windows/Linux/macOS probe set)
+  const testFonts = [
+    "Arial","Arial Black","Arial Narrow","Arial Rounded MT Bold","Bahnschrift","Book Antiqua",
+    "Bookman Old Style","Calibri","Cambria","Cambria Math","Candara","Century","Century Gothic",
+    "Century Schoolbook","Comic Sans MS","Consolas","Constantia","Corbel","Courier","Courier New",
+    "DejaVu Sans","DejaVu Serif","DejaVu Sans Mono","Ebrima","Franklin Gothic","Franklin Gothic Medium",
+    "Gabriola","Gadugi","Garamond","Georgia","Gill Sans","Haettenschweiler","Helvetica",
+    "Helvetica Neue","HoloLens MDL2 Assets","Impact","Ink Free","Javanese Text","Leelawadee UI",
+    "Liberation Sans","Liberation Serif","Liberation Mono","Lucida Bright","Lucida Console",
+    "Lucida Sans","Lucida Sans Unicode","Malgun Gothic","Marlett","Microsoft Himalaya",
+    "Microsoft JhengHei","Microsoft New Tai Lue","Microsoft PhagsPa","Microsoft Sans Serif",
+    "Microsoft Tai Le","Microsoft YaHei","Microsoft Yi Baiti","MingLiU","MingLiU-ExtB",
+    "Mongolian Baiti","Monotype Corsiva","MS Gothic","MS PGothic","MS Reference Sans Serif",
+    "MS Reference Specialty","MS UI Gothic","MT Extra","MV Boli","Myanmar Text","Nirmala UI",
+    "Noto Color Emoji","Noto Sans","Palatino Linotype","PMingLiU","PMingLiU-ExtB","Roboto",
+    "Sans Serif Collection","Segoe Fluent Icons","Segoe MDL2 Assets","Segoe Print","Segoe Script",
+    "Segoe UI","Segoe UI Emoji","Segoe UI Historic","Segoe UI Light","Segoe UI Semibold",
+    "Segoe UI Symbol","Segoe UI Variable","SimSun","SimSun-ExtB","Sitka Text","Sylfaen",
+    "Symbol","Tahoma","Times","Times New Roman","Trebuchet MS","Ubuntu","Verdana","Webdings",
+    "Wingdings","Wingdings 2","Wingdings 3","Yu Gothic","Yu Gothic UI"
+  ];
+  const baseFams = ["monospace","sans-serif","serif"];
+  const span = document.createElement("span");
+  span.style.cssText = "position:absolute;left:-9999px;font-size:48px;line-height:normal;white-space:nowrap;";
+  span.textContent = "mmMwWLliI0O&1";
+  document.body.appendChild(span);
+  const baseDims = {};
+  for (const b of baseFams) {
+    span.style.fontFamily = b;
+    const r = span.getBoundingClientRect();
+    baseDims[b] = [Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100];
+  }
+  const detectedFonts = [];
+  for (const f of testFonts) {
+    let found = false;
+    for (const b of baseFams) {
+      span.style.fontFamily = `'${f}', ${b}`;
+      const r = span.getBoundingClientRect();
+      const w = Math.round(r.width * 100) / 100;
+      const h = Math.round(r.height * 100) / 100;
+      if (w !== baseDims[b][0] || h !== baseDims[b][1]) { found = true; break; }
+    }
+    if (found) detectedFonts.push(f);
+  }
+  span.remove();
+
+  // 8. Generic CSS font-family widths (16px)
+  const genFams = ["serif","sans-serif","monospace","cursive","fantasy","system-ui","math","emoji","ui-serif","ui-sans-serif","ui-monospace","ui-rounded","-webkit-body"];
+  const genericWidths = {};
+  const gsp = document.createElement("span");
+  gsp.style.cssText = "position:absolute;left:-9999px;font-size:16px;white-space:nowrap;";
+  gsp.textContent = "mmMwWLliI0fiflO&1";
+  document.body.appendChild(gsp);
+  for (const g of genFams) {
+    gsp.style.fontFamily = g;
+    const r = gsp.getBoundingClientRect();
+    genericWidths[g] = [Math.round(r.width * 1000) / 1000, Math.round(r.height * 1000) / 1000];
+  }
+  gsp.remove();
+
+  // 9. WebGL1 & WebGL2
+  function dumpGl(kind) {
+    const c = document.createElement("canvas");
+    const gl = c.getContext(kind);
+    if (!gl) return null;
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    const ds = gl.getExtension("WEBGL_debug_shaders");
+    let translatedPrefix = null;
+    if (ds) {
+      const vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(vs, "attribute vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }");
+      gl.compileShader(vs);
+      const t = ds.getTranslatedShaderSource(vs) || "";
+      translatedPrefix = { len: t.length, head: t.slice(0, 80) };
+    }
+    return {
+      vendor: gl.getParameter(gl.VENDOR),
+      renderer: gl.getParameter(gl.RENDERER),
+      unmaskedVendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : null,
+      unmaskedRenderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+      extensions: (gl.getSupportedExtensions() || []).sort(),
+      contextAttributes: gl.getContextAttributes(),
+      translatedPrefix,
+    };
+  }
+  const webgl1 = dumpGl("webgl");
+  const webgl2 = dumpGl("webgl2");
+
+  // 10. Media codecs
+  const v = document.createElement("video");
+  const a = document.createElement("audio");
+  const media = {
+    h264: v.canPlayType('video/mp4; codecs="avc1.42E01E"'),
+    h264high: v.canPlayType('video/mp4; codecs="avc1.640028"'),
+    hevc: v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'),
+    vp9: v.canPlayType('video/webm; codecs="vp9"'),
+    av1: v.canPlayType('video/mp4; codecs="av01.0.05M.08"'),
+    aac: a.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
+    mp3: a.canPlayType('audio/mpeg'),
+    opus: a.canPlayType('audio/webm; codecs="opus"'),
+    flac: a.canPlayType('audio/flac'),
+  };
+
+  // 11. Speech voices (wait up to 1s)
+  let voices = speechSynthesis.getVoices();
+  if (!voices.length) {
+    await new Promise(res => {
+      const t = setTimeout(res, 1000);
+      speechSynthesis.onvoiceschanged = () => { clearTimeout(t); res(); };
+    });
+    voices = speechSynthesis.getVoices();
+  }
+  const voiceSummary = {
+    count: voices.length,
+    defaultName: voices.find(x => x.default)?.name || null,
+    localCount: voices.filter(x => x.localService).length,
+    sample: voices.slice(0, 8).map(x => `${x.name}|${x.lang}|local=${x.localService}`),
+  };
+
+  // 12. Window/Screen chrome frame deltas
+  const winGeom = {
+    dpr: devicePixelRatio,
+    screen: { w: screen.width, h: screen.height, aw: screen.availWidth, ah: screen.availHeight, cd: screen.colorDepth, pd: screen.pixelDepth },
+    outerMinusInnerW: outerWidth - innerWidth,
+    outerMinusInnerH: outerHeight - innerHeight,
+  };
+
+  // 13. Native function / prototype descriptor checks
+  const protoChecks = {
+    platformGetterStr: Object.getOwnPropertyDescriptor(Navigator.prototype, "platform")?.get?.toString(),
+    hwConcGetterStr: Object.getOwnPropertyDescriptor(Navigator.prototype, "hardwareConcurrency")?.get?.toString(),
+    devMemGetterStr: Object.getOwnPropertyDescriptor(Navigator.prototype, "deviceMemory")?.get?.toString(),
+    toDataUrlStr: HTMLCanvasElement.prototype.toDataURL.toString(),
+    getParamStr: WebGLRenderingContext.prototype.getParameter.toString(),
+    navigatorOwnKeys: Object.getOwnPropertyNames(navigator).sort(),
+    screenOwnKeys: Object.getOwnPropertyNames(screen).sort(),
+  };
+
+  window.__SURFACE_DIFF__ = {
+    sysColors, mediaQueries, scrollbar, nav, navApis, winApis, chromeKeys,
+    intl, detectedFonts, genericWidths, webgl1, webgl2, media, voiceSummary, winGeom, protoChecks
+  };
+  document.title = "DIFF_DONE";
+})();
+</script>
+</body>
+</html>

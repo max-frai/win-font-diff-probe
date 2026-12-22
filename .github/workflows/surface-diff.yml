@@ -1,0 +1,19 @@
+name: Windows 2025 Full Surface Diff
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diff:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save playwright-core
+      - run: node run_surface_diff.mjs surface-win25.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: surface-win25
+          path: surface-win25.json
