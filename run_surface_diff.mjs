@@ -1,106 +1,63 @@
 import fs from 'node:fs';
-import http from 'node:http';
-import path from 'node:path';
 import { chromium } from 'playwright-core';
 
-const outFile = process.argv[2] || 'csv-audit-win25.json';
-const html = fs.readFileSync(path.resolve('csv_audit_probe.html'), 'utf8');
-
-const server = http.createServer((req, res) => {
-  res.writeHead(200, {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Document-Policy': 'js-profiling',
-  });
-  res.end(html);
-});
-
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const port = server.address().port;
-const url = `http://127.0.0.1:${port}/`;
-
-const consoleWarnings = [];
+const outFile = process.argv[2] || 'surface-win25.json';
 const browser = await chromium.launch({
   channel: 'chrome',
   headless: false,
   args: ['--window-size=1314,801', '--force-device-scale-factor=1', '--lang=en-US'],
 });
 try {
-  const context = await browser.newContext({ viewport: null });
-  const page = await context.newPage();
-  page.on('console', (msg) => {
-    if (msg.type() === 'warning' || msg.type() === 'error') {
-      consoleWarnings.push({ type: msg.type(), text: msg.text() });
+  const ctx = await browser.newContext({ viewport: null });
+  const page = await ctx.newPage();
+  await page.goto('about:blank');
+  const data = await page.evaluate(() => {
+    const out = {};
+    for (const kind of ['webgl', 'webgl2']) {
+      const c = document.createElement('canvas');
+      const gl = c.getContext(kind);
+      if (!gl) { out[kind] = null; continue; }
+      const dbg = gl.getExtension('WEBGL_debug_shaders');
+      const rinfo = gl.getExtension('WEBGL_debug_renderer_info');
+      const renderer = rinfo ? gl.getParameter(rinfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      const testShader = (vsSrc, fsSrc) => {
+        const vs = gl.createShader(gl.VERTEX_SHADER);
+        gl.shaderSource(vs, vsSrc);
+        gl.compileShader(vs);
+        const fs = gl.createShader(gl.FRAGMENT_SHADER);
+        gl.shaderSource(fs, fsSrc);
+        gl.compileShader(fs);
+        const res = {
+          vsCompiled: gl.getShaderParameter(vs, gl.COMPILE_STATUS),
+          fsCompiled: gl.getShaderParameter(fs, gl.COMPILE_STATUS),
+          vsBeforeLink: dbg ? dbg.getTranslatedShaderSource(vs) : null,
+          fsBeforeLink: dbg ? dbg.getTranslatedShaderSource(fs) : null,
+        };
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        res.linked = gl.getProgramParameter(prog, gl.LINK_STATUS);
+        res.vsAfterLink = dbg ? dbg.getTranslatedShaderSource(vs) : null;
+        res.fsAfterLink = dbg ? dbg.getTranslatedShaderSource(fs) : null;
+        return res;
+      };
+      const es1 = testShader(
+        'attribute vec2 p; varying vec2 v; void main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }',
+        'precision mediump float; varying vec2 v; uniform vec4 u_color; void main() { gl_FragColor = vec4(v, u_color.b, 1.0); }'
+      );
+      const entry = { renderer, es1 };
+      if (kind === 'webgl2') {
+        entry.es3 = testShader(
+          '#version 300 es\nin vec2 p;\nout vec2 v;\nvoid main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }',
+          '#version 300 es\nprecision highp float;\nin vec2 v;\nuniform vec4 u_color;\nout vec4 o;\nvoid main() { o = vec4(v, u_color.b, 1.0); }'
+        );
+      }
+      out[kind] = entry;
     }
+    return out;
   });
-  await page.goto(url, { waitUntil: 'load' });
-  const report = await page.evaluate(() => window.__runCsvAudit());
-
-  // === Group 9: Interactive Input / Editing / Wheel / ContextMenu / Focus (csv:54, 168, 182, 202-209, 250) ===
-  const inputTests = {};
-
-  // 9a. Click & document.hasFocus()
-  await page.click('#edit-ta');
-  inputTests.hasFocusAfterClick = await page.evaluate(() => document.hasFocus());
-
-  // 9b. EditingBehavior: Ctrl+Shift+Backspace (Linux deletes to start of line; Windows does not)
-  await page.evaluate(() => {
-    const ta = document.getElementById('edit-ta');
-    ta.value = 'hello world';
-    ta.focus();
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-  });
-  await page.keyboard.press('Control+Shift+Backspace');
-  inputTests.afterCtrlShiftBackspace = await page.evaluate(() => document.getElementById('edit-ta').value);
-
-  // 9c. EditingBehavior: Alt+Backspace (Windows undoes; Linux does not)
-  await page.evaluate(() => {
-    const ta = document.getElementById('edit-ta');
-    ta.value = '';
-    ta.focus();
-  });
-  await page.keyboard.type('typed123');
-  await page.keyboard.press('Alt+Backspace');
-  inputTests.afterAltBackspace = await page.evaluate(() => document.getElementById('edit-ta').value);
-
-  // 9d. contextmenu vs keyup order on Shift+F10 (csv:209: Win fires on keyup, Linux on keydown)
-  await page.evaluate(() => {
-    window.__cmOrder = [];
-    const ta = document.getElementById('edit-ta');
-    ta.focus();
-    ta.addEventListener('keydown', (e) => { if (e.key === 'F10') window.__cmOrder.push('keydown'); });
-    ta.addEventListener('keyup', (e) => { if (e.key === 'F10') window.__cmOrder.push('keyup'); });
-    ta.addEventListener('contextmenu', (e) => { e.preventDefault(); window.__cmOrder.push('contextmenu'); });
-  });
-  await page.keyboard.press('Shift+F10');
-  await page.waitForTimeout(100);
-  inputTests.shiftF10Order = await page.evaluate(() => window.__cmOrder);
-
-  // 9e. Duplicate mousemove at identical coordinates (csv:168: Windows drops, Linux may deliver)
-  await page.evaluate(() => {
-    window.__mmCount = 0;
-    window.addEventListener('mousemove', () => { window.__mmCount++; });
-  });
-  await page.mouse.move(200, 200);
-  const c1 = await page.evaluate(() => window.__mmCount);
-  await page.mouse.move(200, 200);
-  await page.mouse.move(200, 200);
-  const c2 = await page.evaluate(() => window.__mmCount);
-  inputTests.duplicateMousemoveDelta = c2 - c1;
-
-  // 9f. Wheel deltaY on 100px raw wheel (csv:250)
-  await page.evaluate(() => {
-    window.__wheel = [];
-    window.addEventListener('wheel', (e) => window.__wheel.push({ dy: e.deltaY, mode: e.deltaMode }));
-  });
-  await page.mouse.wheel(0, 100);
-  await page.waitForTimeout(50);
-  inputTests.wheelEvents = await page.evaluate(() => window.__wheel);
-
-  report.inputTests = inputTests;
-  report.consoleWarnings = consoleWarnings;
-  fs.writeFileSync(outFile, JSON.stringify(report, null, 2));
-  console.log('Wrote', outFile, 'bytes=', fs.statSync(outFile).size);
+  fs.writeFileSync(outFile, JSON.stringify(data, null, 2));
 } finally {
   await browser.close();
-  server.close();
 }
