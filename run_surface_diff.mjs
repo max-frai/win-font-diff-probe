@@ -5,7 +5,7 @@ const outFile = process.argv[2] || 'surface-win25.json';
 const browser = await chromium.launch({
   channel: 'chrome',
   headless: false,
-  args: ['--window-size=1314,801', '--force-device-scale-factor=1', '--lang=en-US'],
+  args: ['--window-size=1314,801', '--force-device-scale-factor=1', '--lang=en-US', '--use-gl=angle', '--use-angle=warp'],
 });
 try {
   const ctx = await browser.newContext({ viewport: null });
