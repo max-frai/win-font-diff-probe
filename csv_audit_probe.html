@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chromium 160 Windows vs Linux CSV Parity Audit Probe</title>
+<style>
+  body { margin: 8px; font-family: "Times New Roman", serif; font-size: 16px; }
+  .probe-box { position: absolute; left: 0; top: 0; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="mount"></div>
+<textarea id="edit-ta" rows="3" cols="30">hello world</textarea>
+<input id="edit-in" type="text" value="abc">
+<input id="req-in" type="text" required>
+<input id="date-in" type="date">
+<input id="file-in" type="file">
+<select id="sel-in"><option>One</option><option>Two</option></select>
+<button id="btn-in">Submit</button>
+<script>
+window.__runCsvAudit = async function() {
+  const out = {};
+  const safe = (fn) => {
+    try { return fn(); } catch (e) { return { __err: String(e) }; }
+  };
+  const safeAsync = async (fn) => {
+    try { return await fn(); } catch (e) { return { __err: String(e) }; }
+  };
+
+  // === 1. UA / Platform / Navigator / Worker / Feature presence ===
+  const nav = {
+    userAgent: navigator.userAgent,
+    platform: navigator.platform,
+    appVersion: navigator.appVersion,
+    language: navigator.language,
+    languages: [...(navigator.languages || [])],
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory,
+    maxTouchPoints: navigator.maxTouchPoints,
+    pdfViewerEnabled: navigator.pdfViewerEnabled,
+    pluginsCount: navigator.plugins ? navigator.plugins.length : null,
+    webdriver: navigator.webdriver,
+    hasShare: typeof navigator.share,
+    hasCanShare: typeof navigator.canShare,
+    canShareText: safe(() => typeof navigator.canShare === 'function' ? navigator.canShare({ text: 'hi' }) : null),
+    hasBluetooth: 'bluetooth' in navigator,
+    bluetoothAvail: await safeAsync(async () => navigator.bluetooth ? await navigator.bluetooth.getAvailability() : null),
+    hasInstalledRelatedApps: typeof navigator.getInstalledRelatedApps,
+    installedRelatedApps: await safeAsync(async () => navigator.getInstalledRelatedApps ? await navigator.getInstalledRelatedApps() : null),
+    hasDevicePosture: 'devicePosture' in navigator,
+    devicePostureType: navigator.devicePosture ? navigator.devicePosture.type : null,
+    hasKeyboard: 'keyboard' in navigator,
+    hasQueryLocalFonts: typeof window.queryLocalFonts,
+    hasFaceDetector: typeof window.FaceDetector,
+    hasBarcodeDetector: typeof window.BarcodeDetector,
+    hasTextDetector: typeof window.TextDetector,
+    hasFence: typeof window.Fence,
+    hasFencedFrameConfig: typeof window.FencedFrameConfig,
+    hasHTMLFencedFrameElement: typeof window.HTMLFencedFrameElement,
+    hasGPUResourceTable: 'GPUResourceTable' in window,
+    hasGPUSubgroupMatrixConfig: 'GPUSubgroupMatrixConfig' in window,
+    hasGlobalPrivacyControl: 'globalPrivacyControl' in Navigator.prototype,
+    hasProfiler: typeof window.Profiler,
+    hasSerial: 'serial' in navigator,
+    hasHid: 'hid' in navigator,
+    hasUsb: 'usb' in navigator,
+    hasXr: 'xr' in navigator,
+    hasHandwriting: 'createHandwritingRecognizer' in navigator,
+    hasNDEFReader: typeof window.NDEFReader,
+    uaDataLow: navigator.userAgentData ? {
+      brands: navigator.userAgentData.brands,
+      mobile: navigator.userAgentData.mobile,
+      platform: navigator.userAgentData.platform,
+    } : null,
+    uaDataHigh: await safeAsync(async () => navigator.userAgentData
+      ? await navigator.userAgentData.getHighEntropyValues([
+          'architecture', 'bitness', 'formFactors', 'fullVersionList',
+          'model', 'platformVersion', 'uaFullVersion', 'wow64'
+        ])
+      : null),
+  };
+
+  // JS Self-Profiling minimum sampleInterval (csv:637-638: Win=16ms, Linux=10ms)
+  nav.profilerMinInterval = await safeAsync(async () => {
+    if (typeof window.Profiler !== 'function') return null;
+    const p = new Profiler({ sampleInterval: 1, maxBufferSize: 10 });
+    const interval = p.sampleInterval;
+    await p.stop();
+    return interval;
+  });
+
+  // DedicatedWorker parity
+  const worker = await safeAsync(() => new Promise((resolve, reject) => {
+    const src = `onmessage = async () => {
+      const uaHigh = navigator.userAgentData
+        ? await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','platformVersion','uaFullVersion','wow64'])
+        : null;
+      const u = (s, b) => { try { const x = b ? new URL(s, b) : new URL(s); return { p: x.protocol, h: x.href }; } catch (e) { return { err: String(e) }; } };
+      postMessage({
+        platform: navigator.platform,
+        userAgent: navigator.userAgent,
+        uaHigh,
+        gpuFormat: navigator.gpu ? navigator.gpu.getPreferredCanvasFormat() : null,
+        urlC: u('C:/'),
+      });
+    };`;
+    const url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+    const w = new Worker(url);
+    w.onmessage = (e) => { w.terminate(); URL.revokeObjectURL(url); resolve(e.data); };
+    w.onerror = (e) => { w.terminate(); URL.revokeObjectURL(url); reject(e.message || String(e)); };
+    w.postMessage(1);
+  }));
+  out.navigator = nav;
+  out.worker = worker;
+
+  // === 2. URL Windows Drive / Pipe / UNC / Relative-to-File Rules (csv:103-113) ===
+  const parseUrl = (input, base) => safe(() => {
+    const u = base !== undefined ? new URL(input, base) : new URL(input);
+    return { protocol: u.protocol, host: u.host, pathname: u.pathname, href: u.href };
+  });
+  out.urls = {
+    driveSlash: parseUrl('C:/'),
+    driveBackslash: parseUrl('c:\\Windows\\System32'),
+    drivePipe: parseUrl('C|/'),
+    fileDrivePipe: parseUrl('file:///C|/test'),
+    fileDriveSlash: parseUrl('file:///C:/test'),
+    uncBackslash: parseUrl('\\\\server\\share\\file.txt'),
+    fileUncHost: parseUrl('file://server/share'),
+    relRootOnFileDrive: parseUrl('/foo', 'file:///C:/dir/bar'),
+    relDriveOnFileDrive: parseUrl('/D:/foo', 'file:///C:/dir/bar'),
+    relDriveOnHttps: parseUrl('C:/foo', 'https://example.com/'),
+    driveUtf16: parseUrl('C:/\u0442\u0435\u0441\u0442'),
+    driveNoSlash: parseUrl('C:'),
+    customScheme: parseUrl('a:b'),
+    httpsNormal: parseUrl('https://example.com/path'),
+  };
+
+  // === 3. Fonts: Per-script, Legacy aliases, @-prefix, Sub-family, Han kerning, System fonts, font_metrics, Form widths ===
+  const mount = document.getElementById('mount');
+  function measureDom(fam, size, text, lang) {
+    const s = document.createElement('span');
+    s.className = 'probe-box';
+    if (lang) s.lang = lang;
+    s.style.fontFamily = fam;
+    s.style.fontSize = size + 'px';
+    s.textContent = text;
+    mount.appendChild(s);
+    const r = s.getBoundingClientRect();
+    const cs = getComputedStyle(s);
+    const res = {
+      w: +r.width.toFixed(4),
+      h: +r.height.toFixed(4),
+      top: +r.top.toFixed(4),
+      bottom: +r.bottom.toFixed(4),
+      lh: cs.lineHeight,
+    };
+    s.remove();
+    return res;
+  }
+
+  // 3a. Per-script default fonts (csv:3-6)
+  const scriptSamples = {
+    en: 'The quick brown fox 0123456789',
+    uk: '\u041f\u0440\u0438\u0432\u0456\u0442 \u0441\u0432\u0456\u0442\u0435 \u0491\u0454\u0456\u0457 0123456789',
+    ru: '\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u044a\u044b\u044d\u044e\u044f 0123456789',
+    ar: '\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645 0123456789',
+    'zh-CN': '\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5\u5b57\u4f53',
+    'zh-TW': '\u4f60\u597d\u4e16\u754c\u6e2c\u8a66\u5b57\u9ad4',
+    ja: '\u3053\u3093\u306b\u3061\u306f\u4e16\u754c\u30c6\u30b9\u30c8',
+    ko: '\uc548\ub155\ud558\uc138\uc694 \uc138\uacc4 \ud14c\uc2a4\ud2b8',
+  };
+  const perScriptFonts = {};
+  for (const [lang, sample] of Object.entries(scriptSamples)) {
+    perScriptFonts[lang] = {};
+    for (const generic of ['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui']) {
+      perScriptFonts[lang][generic] = measureDom(generic, 16, sample, lang);
+    }
+  }
+
+  // 3b. Legacy Windows font aliases (alternate_font_family.h, csv:64-65)
+  const testStr = 'mmmmmmmmmmlliWWWM0123456789';
+  const legacyAliases = {};
+  for (const [a, b] of [
+    ['MS Sans Serif', 'Microsoft Sans Serif'],
+    ['MS Serif', 'Times New Roman'],
+    ['Courier', 'Courier New'],
+    ['Times', 'Times New Roman'],
+    ['Helv', 'Arial'],
+    ['Tms Rmn', 'Times New Roman'],
+  ]) {
+    const ra = measureDom(`"${a}", monospace`, 36, testStr);
+    const rb = measureDom(`"${b}", monospace`, 36, testStr);
+    const rbase = measureDom('monospace', 36, testStr);
+    legacyAliases[a] = {
+      a: ra, b: rb,
+      matchesTarget: ra.w === rb.w && ra.h === rb.h,
+      fellBackToMono: ra.w === rbase.w && ra.h === rbase.h,
+    };
+  }
+
+  // 3c. Leading '@' vertical font prefix (font_face_creation_params.h:52, csv:217)
+  const atPrefixFonts = {};
+  const jpSample = '\u30c6\u30b9\u30c8\u6587\u5b57ABC123';
+  for (const fam of ['MS Gothic', 'MS PGothic', 'Yu Gothic', 'Meiryo']) {
+    const rPlain = measureDom(`"${fam}", serif`, 24, jpSample);
+    const rAt = measureDom(`"@${fam}", serif`, 24, jpSample);
+    const rSerif = measureDom('serif', 24, jpSample);
+    atPrefixFonts[fam] = {
+      plain: rPlain, at: rAt,
+      atMatchesPlain: rAt.w === rPlain.w && rAt.h === rPlain.h,
+      atFellBackToSerif: rAt.w === rSerif.w && rAt.h === rSerif.h,
+    };
+  }
+
+  // 3d. Sub-family suffix resolution (font_cache_skia.cc:306, csv:83)
+  const subFamilyFonts = {};
+  const refMono = measureDom('monospace', 36, testStr);
+  for (const fam of [
+    'Segoe UI Light', 'Segoe UI Semibold', 'Segoe UI Semilight', 'Segoe UI Black',
+    'Arial Narrow', 'Arial Black', 'Franklin Gothic', 'Franklin Gothic Medium',
+    'Calibri Light', 'PMingLiU', 'MingLiU', 'MS UI Gothic', 'Marlett', 'Yu Gothic UI',
+  ]) {
+    const r = measureDom(`"${fam}", monospace`, 36, testStr);
+    subFamilyFonts[fam] = { ...r, detected: r.w !== refMono.w || r.h !== refMono.h };
+  }
+
+  // 3e. Japanese punctuation kerning (han_kerning.cc:410, csv:78)
+  const hanKerning = {};
+  const jpPunc = '\u300c\u30c6\u30b9\u30c8\u300d\uff08\u78ba\u8a8d\uff09\u3002\u3001\u300c\u4e8c\u91cd\u300d';
+  for (const fam of ['Yu Gothic UI', 'Yu Gothic', 'Meiryo', 'MS UI Gothic']) {
+    hanKerning[fam] = measureDom(`"${fam}"`, 24, jpPunc, 'ja');
+  }
+
+  // 3f. CSS System font keywords (csv:27, 60)
+  const sysFonts = {};
+  for (const kw of ['caption', 'icon', 'menu', 'message-box', 'small-caption', 'status-bar']) {
+    const d = document.createElement('span');
+    d.className = 'probe-box';
+    d.style.font = kw;
+    d.textContent = 'Sample System Font';
+    mount.appendChild(d);
+    const cs = getComputedStyle(d);
+    const r = d.getBoundingClientRect();
+    sysFonts[kw] = { family: cs.fontFamily, size: cs.fontSize, weight: cs.fontWeight, w: +r.width.toFixed(4), h: +r.height.toFixed(4) };
+    d.remove();
+  }
+
+  // 3g. font_metrics.cc:123 line-height: normal & ascent/descent across sizes (csv:72)
+  const lineMetrics = {};
+  for (const fam of ['Times New Roman', 'Arial', 'Segoe UI', 'Calibri', 'Consolas', 'Cambria', 'Verdana', 'Georgia', 'Tahoma']) {
+    lineMetrics[fam] = {};
+    for (const sz of [12, 14, 16, 24, 36, 72]) {
+      lineMetrics[fam][sz] = measureDom(`"${fam}"`, sz, 'The quick brown fox jumps over the lazy dog 0123456789');
+    }
+  }
+
+  // 3h. simple_font_data.cc:182 max_char_width -> form element default widths & l10n validationMessage (csv:21, 79, 95)
+  const rectOf = (id) => {
+    const r = document.getElementById(id).getBoundingClientRect();
+    return { w: +r.width.toFixed(4), h: +r.height.toFixed(4) };
+  };
+  const formControls = {
+    inputText: rectOf('edit-in'),
+    textarea: rectOf('edit-ta'),
+    inputDate: rectOf('date-in'),
+    inputFile: rectOf('file-in'),
+    select: rectOf('sel-in'),
+    button: rectOf('btn-in'),
+    validationMessage: document.getElementById('req-in').validationMessage,
+  };
+
+  // 3i. @font-face local() lookup (csv:37, 76-77, 84)
+  const localFontChecks = {};
+  for (const name of ['Segoe UI', 'Segoe UI Bold', 'Segoe UI Light', 'Arial', 'Arial Bold', 'Times New Roman', 'Franklin Gothic Medium', 'Calibri Light', 'Consolas']) {
+    localFontChecks[name] = await safeAsync(async () => {
+      const ff = new FontFace('ProbeLocal_' + name.replace(/\W+/g, '_'), `local("${name}")`);
+      try {
+        await ff.load();
+        return ff.status;
+      } catch (e) {
+        return 'failed';
+      }
+    });
+  }
+
+  out.fonts = {
+    perScriptFonts,
+    legacyAliases,
+    atPrefixFonts,
+    subFamilyFonts,
+    hanKerning,
+    sysFonts,
+    lineMetrics,
+    formControls,
+    localFontChecks,
+  };
+
+  // === 4. Theme, System Colors, Scrollbar, Media Queries (csv:2, 29-32, 97, 257) ===
+  const sysColorNames = [
+    'AccentColor', 'AccentColorText', 'ActiveText', 'ButtonBorder', 'ButtonFace', 'ButtonText',
+    'Canvas', 'CanvasText', 'Field', 'FieldText', 'GrayText', 'Highlight', 'HighlightText',
+    'LinkText', 'Mark', 'MarkText', 'SelectedItem', 'SelectedItemText', 'VisitedText',
+  ];
+  const sysColors = {};
+  const cd = document.createElement('div');
+  mount.appendChild(cd);
+  for (const name of sysColorNames) {
+    cd.style.color = '';
+    cd.style.color = name;
+    sysColors[name] = getComputedStyle(cd).color;
+  }
+  cd.remove();
+
+  const sbTest = (sw) => {
+    const outer = document.createElement('div');
+    outer.style.cssText = 'position:absolute;width:100px;height:100px;overflow:scroll;' + (sw ? `scrollbar-width:${sw};` : '');
+    const inner = document.createElement('div');
+    inner.style.cssText = 'width:200px;height:200px;';
+    outer.appendChild(inner);
+    mount.appendChild(outer);
+    const res = { v: outer.offsetWidth - outer.clientWidth, h: outer.offsetHeight - outer.clientHeight };
+    outer.remove();
+    return res;
+  };
+
+  const mqList = [
+    '(pointer: fine)', '(pointer: coarse)', '(pointer: none)',
+    '(hover: hover)', '(hover: none)',
+    '(any-pointer: fine)', '(any-pointer: coarse)', '(any-hover: hover)',
+    '(prefers-color-scheme: light)', '(prefers-color-scheme: dark)',
+    '(forced-colors: active)', '(prefers-contrast: more)',
+    '(color-gamut: srgb)', '(color-gamut: p3)', '(dynamic-range: high)',
+  ];
+  const mediaQueries = {};
+  for (const q of mqList) mediaQueries[q] = matchMedia(q).matches;
+
+  out.theme = {
+    sysColors,
+    scrollbar: { auto: sbTest(''), thin: sbTest('thin'), none: sbTest('none') },
+    mediaQueries,
+  };
+
+  // === 5. DataTransfer & Line Endings (csv:200-201, 210, 219-220) ===
+  out.clipboard = {
+    dtPlainLF: safe(() => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', 'line1\nline2\nline3');
+      const got = dt.getData('text/plain');
+      return { got, hasCRLF: got.includes('\r\n'), len: got.length };
+    }),
+    dtUriListLF: safe(() => {
+      const dt = new DataTransfer();
+      dt.setData('text/uri-list', 'https://a.example\nhttps://b.example');
+      const got = dt.getData('text/uri-list');
+      return { got, hasCRLF: got.includes('\r\n'), len: got.length };
+    }),
+    selectionMultiline: safe(() => {
+      const d = document.createElement('div');
+      d.innerHTML = '<p>first</p><p>second</p>';
+      mount.appendChild(d);
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(d);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const s = sel.toString();
+      sel.removeAllRanges();
+      d.remove();
+      return { str: s, hasCRLF: s.includes('\r\n') };
+    }),
+  };
+
+  // === 6. Media, Audio, Codecs, EME, WebRTC (csv:272-277, 467, 473-479, 484, 487, 504-506, 643, 645-646, 654, 685-686) ===
+  const audio = await safeAsync(async () => {
+    const ac = new AudioContext();
+    const info = {
+      sampleRate: ac.sampleRate,
+      baseLatency: ac.baseLatency,
+      outputLatency: ac.outputLatency,
+      maxChannelCount: ac.destination.maxChannelCount,
+    };
+    await ac.close();
+    return info;
+  });
+
+  const mediaDevices = await safeAsync(async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return null;
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    return {
+      count: devs.length,
+      kinds: devs.map(d => d.kind),
+      hasCommunicationsId: devs.some(d => d.deviceId === 'communications'),
+    };
+  });
+
+  const mediaRecorderTypes = {};
+  for (const t of [
+    'audio/mp4',
+    'audio/mp4;codecs=mp4a.40.2',
+    'video/mp4',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=hvc1.1.6.L93.B0',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=h264',
+    'audio/webm;codecs=opus',
+  ]) {
+    mediaRecorderTypes[t] = typeof MediaRecorder !== 'undefined' ? MediaRecorder.isTypeSupported(t) : null;
+  }
+
+  const audioEncoder = {};
+  if (typeof AudioEncoder !== 'undefined') {
+    for (const c of ['mp4a.40.2', 'opus', 'flac', 'ulaw', 'alaw']) {
+      audioEncoder[c] = await safeAsync(async () => (await AudioEncoder.isConfigSupported({
+        codec: c, sampleRate: 48000, numberOfChannels: 2, bitrate: 128000
+      })).supported);
+    }
+  }
+
+  const videoEncoder = {};
+  if (typeof VideoEncoder !== 'undefined') {
+    for (const c of ['avc1.42001E', 'avc1.42E01E', 'hev1.1.6.L93.B0', 'vp8', 'vp09.00.10.08', 'av01.0.04M.08']) {
+      videoEncoder[c] = await safeAsync(async () => (await VideoEncoder.isConfigSupported({
+        codec: c, width: 640, height: 480, bitrate: 1000000, framerate: 30
+      })).supported);
+    }
+  }
+
+  const canPlay = {};
+  const vEl = document.createElement('video');
+  for (const t of [
+    'audio/mp4; codecs="mp4a.40.2"',
+    'audio/mp4; codecs="ac-3"',
+    'audio/mp4; codecs="ec-3"',
+    'audio/mp4; codecs="ac-4"',
+    'video/mp4; codecs="avc1.42E01E"',
+    'video/mp4; codecs="hev1.1.6.L93.B0"',
+    'video/mp4; codecs="hvc1.1.6.L93.B0"',
+    'video/webm; codecs="vp9"',
+    'video/webm; codecs="av01.0.04M.08"',
+  ]) {
+    canPlay[t] = vEl.canPlayType(t);
+  }
+
+  const eme = {};
+  for (const ks of [
+    'com.widevine.alpha',
+    'com.microsoft.playready.recommendation',
+    'com.microsoft.playready',
+    'org.w3.clearkey',
+  ]) {
+    eme[ks] = await safeAsync(async () => {
+      try {
+        await navigator.requestMediaKeySystemAccess(ks, [{
+          initDataTypes: ['cenc'],
+          videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }],
+        }]);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    });
+  }
+
+  const webrtc = safe(() => ({
+    senderVideo: RTCRtpSender.getCapabilities('video').codecs.map(c => c.mimeType + (c.sdpFmtpLine ? ';' + c.sdpFmtpLine : '')),
+    receiverVideo: RTCRtpReceiver.getCapabilities('video').codecs.map(c => c.mimeType + (c.sdpFmtpLine ? ';' + c.sdpFmtpLine : '')),
+  }));
+
+  out.media = { audio, mediaDevices, mediaRecorderTypes, audioEncoder, videoEncoder, canPlay, eme, webrtc };
+
+  // === 7. WebAuthn & SPC (csv:403-408, 431) ===
+  out.webauthn = {
+    uvpaa: await safeAsync(() => PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()),
+    conditionalMediation: await safeAsync(() => PublicKeyCredential.isConditionalMediationAvailable()),
+    capabilities: await safeAsync(() => PublicKeyCredential.getClientCapabilities()),
+  };
+
+  // === 8. WebGPU, WebGL, Canvas, Speech, Intl, Memory ===
+  const webgpu = await safeAsync(async () => {
+    if (!navigator.gpu) return null;
+    const fmt = navigator.gpu.getPreferredCanvasFormat();
+    const a = await navigator.gpu.requestAdapter();
+    const hp = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const fb = await navigator.gpu.requestAdapter({ forceFallbackAdapter: true });
+    return {
+      preferredCanvasFormat: fmt,
+      wgslFeatures: [...navigator.gpu.wgslLanguageFeatures].sort(),
+      hasAdapter: !!a,
+      isFallback: a ? a.info.isFallbackAdapter : null,
+      vendor: a ? a.info.vendor : null,
+      arch: a ? a.info.architecture : null,
+      featureCount: a ? a.features.size : 0,
+      hasHighPerf: !!hp,
+      hasFallback: !!fb,
+    };
+  });
+
+  const webgl2 = safe(() => {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2');
+    if (!gl) return null;
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const ds = gl.getExtension('WEBGL_debug_shaders');
+    let shaderHead = null;
+    if (ds) {
+      const sh = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(sh, 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }');
+      gl.compileShader(sh);
+      shaderHead = (ds.getTranslatedShaderSource(sh) || '').slice(0, 80);
+    }
+    return {
+      vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : null,
+      renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+      aliasedLineWidth: [...gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE)],
+      aliasedPointSize: [...gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)],
+      maxSamples: gl.getParameter(gl.MAX_SAMPLES),
+      maxVertexUniformVectors: gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS),
+      maxTfInterleaved: gl.getParameter(gl.MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS),
+      vsLowFloat: (() => { const f = gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.LOW_FLOAT); return [f.rangeMin, f.rangeMax, f.precision]; })(),
+      vsLowInt: (() => { const f = gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.LOW_INT); return [f.rangeMin, f.rangeMax, f.precision]; })(),
+      extensionCount: (gl.getSupportedExtensions() || []).length,
+      shaderHead,
+    };
+  });
+
+  // Canvas 2D gradient + geometry hash (Graphite vs Ganesh check, csv:186)
+  const canvasGrad = safe(() => {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 128, 64);
+    g.addColorStop(0, '#ff1234');
+    g.addColorStop(0.5, '#12ff56');
+    g.addColorStop(1, '#3456ff');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 64);
+    ctx.beginPath();
+    ctx.arc(64, 32, 24, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fill();
+    const px = ctx.getImageData(0, 0, 128, 64).data;
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < px.length; i++) { h ^= px[i]; h = Math.imul(h, 16777619) >>> 0; }
+    return { fnv1a: h.toString(16), samplePx: [px[0], px[1], px[2], px[1024], px[1025], px[1026], px[8192], px[8193], px[8194]] };
+  });
+
+  const speech = await safeAsync(async () => {
+    let vs = speechSynthesis.getVoices();
+    if (!vs.length) {
+      await new Promise(r => { speechSynthesis.onvoiceschanged = r; setTimeout(r, 1500); });
+      vs = speechSynthesis.getVoices();
+    }
+    return {
+      count: vs.length,
+      localCount: vs.filter(v => v.localService).length,
+      defaultVoice: (vs.find(v => v.default) || vs[0] || {}).name || null,
+      first5: vs.slice(0, 5).map(v => `${v.name}|${v.lang}|local=${v.localService}`),
+    };
+  });
+
+  const intl = {
+    zhChs: safe(() => Intl.getCanonicalLocales('zh-chs')),
+    resolvedTz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    resolvedLocale: Intl.DateTimeFormat().resolvedOptions().locale,
+  };
+
+  const memory = performance.memory ? {
+    jsHeapSizeLimit: performance.memory.jsHeapSizeLimit,
+  } : null;
+
+  out.graphicsAndMisc = { webgpu, webgl2, canvasGrad, speech, intl, memory };
+  return out;
+};
+</script>
+</body>
+</html>
