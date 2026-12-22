@@ -1,0 +1,19 @@
+name: Windows 2025 Deep Surface Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deep:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save playwright-core
+      - run: node run_deep_probe.mjs deep-win25.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deep-win25
+          path: deep-win25.json
