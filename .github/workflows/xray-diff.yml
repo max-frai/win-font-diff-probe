@@ -1,0 +1,17 @@
+name: X-Ray Diff Probe (Win25 Chrome 159)
+on:
+  workflow_dispatch:
+jobs:
+  xray-win25:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save playwright-core
+      - run: node run_xray.mjs xray-win25.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xray-win25
+          path: xray-win25.json
