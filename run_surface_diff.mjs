@@ -1,124 +1,96 @@
 import fs from 'node:fs';
-import { execSync } from 'node:child_process';
 
 const outFile = process.argv[2] || 'surface-win25.json';
-const ps = `
-$path = "C:\\Windows\\System32\\DWrite.dll"
-$bytes = [IO.File]::ReadAllBytes($path)
-$pe = [BitConverter]::ToInt32($bytes, 0x3C)
-$magic = [BitConverter]::ToUInt16($bytes, $pe + 24)
-$numSec = [BitConverter]::ToUInt16($bytes, $pe + 6)
-$optSize = [BitConverter]::ToUInt16($bytes, $pe + 20)
-$secOff = $pe + 24 + $optSize
-$secs = @()
-for ($i=0; $i -lt $numSec; $i++) {
-  $o = $secOff + $i * 40
-  $name = [Text.Encoding]::ASCII.GetString($bytes, $o, 8).TrimEnd([char]0)
-  $vsize = [BitConverter]::ToUInt32($bytes, $o + 8)
-  $vaddr = [BitConverter]::ToUInt32($bytes, $o + 12)
-  $rsize = [BitConverter]::ToUInt32($bytes, $o + 16)
-  $rptr  = [BitConverter]::ToUInt32($bytes, $o + 20)
-  $secs += @{ name=$name; vaddr=$vaddr; vsize=$vsize; rptr=$rptr; rsize=$rsize }
+const buf = fs.readFileSync('C:\\Windows\\System32\\DWrite.dll');
+const pe = buf.readInt32LE(0x3c);
+const numSec = buf.readUInt16LE(pe + 6);
+const optSize = buf.readUInt16LE(pe + 20);
+const magic = buf.readUInt16LE(pe + 24);
+const secOff = pe + 24 + optSize;
+const secs = [];
+for (let i = 0; i < numSec; i++) {
+  const o = secOff + i * 40;
+  secs.push({
+    name: buf.subarray(o, o + 8).toString('ascii').replace(/\0+$/, ''),
+    vsize: buf.readUInt32LE(o + 8),
+    vaddr: buf.readUInt32LE(o + 12),
+    rsize: buf.readUInt32LE(o + 16),
+    rptr: buf.readUInt32LE(o + 20),
+    chars: '0x' + buf.readUInt32LE(o + 36).toString(16),
+  });
 }
-function RvaToOff($rva) {
-  foreach ($s in $secs) {
-    if ($rva -ge $s.vaddr -and $rva -lt ($s.vaddr + [Math]::Max($s.vsize, $s.rsize))) {
-      return $s.rptr + ($rva - $s.vaddr)
+const rvaToOff = (rva) => {
+  for (const s of secs) {
+    if (rva >= s.vaddr && rva < s.vaddr + Math.max(s.vsize, s.rsize)) return s.rptr + (rva - s.vaddr);
+  }
+  return -1;
+};
+const cstr = (off) => {
+  let e = off;
+  while (e < buf.length && buf[e] !== 0) e++;
+  return buf.subarray(off, e).toString('ascii');
+};
+const ddBase = pe + 24 + 112;
+const expRva = buf.readUInt32LE(ddBase);
+const impRva = buf.readUInt32LE(ddBase + 8);
+const relocRva = buf.readUInt32LE(ddBase + 40);
+const tlsRva = buf.readUInt32LE(ddBase + 72);
+const delayRva = buf.readUInt32LE(ddBase + 104);
+
+const imports = {};
+if (impRva) {
+  let off = rvaToOff(impRva);
+  while (true) {
+    const oft = buf.readUInt32LE(off);
+    const nrva = buf.readUInt32LE(off + 12);
+    const ft = buf.readUInt32LE(off + 16);
+    if (!nrva) break;
+    const dll = cstr(rvaToOff(nrva));
+    let toff = rvaToOff(oft || ft);
+    const fns = [];
+    while (true) {
+      const val = buf.readBigUInt64LE(toff);
+      if (val === 0n) break;
+      if ((val & (1n << 63n)) !== 0n) fns.push('ORD#' + (val & 0xffffn).toString());
+      else fns.push(cstr(rvaToOff(Number(val)) + 2));
+      toff += 8;
     }
+    imports[dll] = fns;
+    off += 20;
   }
-  return -1
 }
-function ReadCstr($off) {
-  $end = $off
-  while ($bytes[$end] -ne 0) { $end++ }
-  return [Text.Encoding]::ASCII.GetString($bytes, $off, $end - $off)
-}
-# Data directories in PE32+ start at pe + 24 + 112
-$ddBase = $pe + 24 + 112
-$expRva = [BitConverter]::ToUInt32($bytes, $ddBase + 0)
-$impRva = [BitConverter]::ToUInt32($bytes, $ddBase + 8)
-$tlsRva = [BitConverter]::ToUInt32($bytes, $ddBase + 72)
-$delayRva = [BitConverter]::ToUInt32($bytes, $ddBase + 104)
-
-$imports = @{}
-if ($impRva -ne 0) {
-  $ioff = RvaToOff $impRva
-  while ($true) {
-    $origFirst = [BitConverter]::ToUInt32($bytes, $ioff)
-    $nameRva   = [BitConverter]::ToUInt32($bytes, $ioff + 12)
-    $firstThunk = [BitConverter]::ToUInt32($bytes, $ioff + 16)
-    if ($nameRva -eq 0) { break }
-    $dll = ReadCstr (RvaToOff $nameRva)
-    $tRva = if ($origFirst -ne 0) { $origFirst } else { $firstThunk }
-    $toff = RvaToOff $tRva
-    $fns = @()
-    while ($true) {
-      $val = [BitConverter]::ToUInt64($bytes, $toff)
-      if ($val -eq 0) { break }
-      if (($val -band 0x8000000000000000) -ne 0) {
-        $fns += "ORD#" + ($val -band 0xFFFF)
-      } else {
-        $fns += ReadCstr ((RvaToOff ([int]$val)) + 2)
-      }
-      $toff += 8
+const delayImports = {};
+if (delayRva) {
+  let off = rvaToOff(delayRva);
+  while (true) {
+    const nrva = buf.readUInt32LE(off + 4);
+    const intRva = buf.readUInt32LE(off + 16);
+    if (!nrva) break;
+    const dll = cstr(rvaToOff(nrva));
+    let toff = rvaToOff(intRva);
+    const fns = [];
+    while (true) {
+      const val = buf.readBigUInt64LE(toff);
+      if (val === 0n) break;
+      if ((val & (1n << 63n)) !== 0n) fns.push('ORD#' + (val & 0xffffn).toString());
+      else fns.push(cstr(rvaToOff(Number(val)) + 2));
+      toff += 8;
     }
-    $imports[$dll] = $fns
-    $ioff += 20
+    delayImports[dll] = fns;
+    off += 32;
   }
 }
-
-$delayImports = @{}
-if ($delayRva -ne 0) {
-  $doff = RvaToOff $delayRva
-  while ($true) {
-    $nameRva = [BitConverter]::ToUInt32($bytes, $doff + 4)
-    $intRva  = [BitConverter]::ToUInt32($bytes, $doff + 16)
-    if ($nameRva -eq 0) { break }
-    $dll = ReadCstr (RvaToOff $nameRva)
-    $toff = RvaToOff $intRva
-    $fns = @()
-    while ($true) {
-      $val = [BitConverter]::ToUInt64($bytes, $toff)
-      if ($val -eq 0) { break }
-      if (($val -band 0x8000000000000000) -ne 0) {
-        $fns += "ORD#" + ($val -band 0xFFFF)
-      } else {
-        $fns += ReadCstr ((RvaToOff ([int]$val)) + 2)
-      }
-      $toff += 8
-    }
-    $delayImports[$dll] = $fns
-    $doff += 32
-  }
+const exports = [];
+if (expRva) {
+  const eoff = rvaToOff(expRva);
+  const numNames = buf.readUInt32LE(eoff + 24);
+  const namesRva = buf.readUInt32LE(eoff + 32);
+  const noff = rvaToOff(namesRva);
+  for (let i = 0; i < numNames; i++) exports.push(cstr(rvaToOff(buf.readUInt32LE(noff + i * 4))));
 }
-
-$exports = @()
-if ($expRva -ne 0) {
-  $eoff = RvaToOff $expRva
-  $numNames = [BitConverter]::ToUInt32($bytes, $eoff + 24)
-  $namesRva = [BitConverter]::ToUInt32($bytes, $eoff + 32)
-  $noff = RvaToOff $namesRva
-  for ($i=0; $i -lt $numNames; $i++) {
-    $nrva = [BitConverter]::ToUInt32($bytes, $noff + $i*4)
-    $exports += ReadCstr (RvaToOff $nrva)
-  }
-}
-
-$vi = (Get-Item $path).VersionInfo
-$res = @{
-  path = $path
-  size = $bytes.Length
-  version = $vi.FileVersion
-  magic = ("0x{0:X}" -f $magic)
-  tlsRva = $tlsRva
-  sections = $secs
-  exports = $exports
-  imports = $imports
-  delayImports = $delayImports
-  totalImportCount = ($imports.Values | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
-  totalDelayImportCount = ($delayImports.Values | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
-}
-$res | ConvertTo-Json -Depth 6
-`;
-const out = execSync(`powershell -NoProfile -Command -`, { input: ps, encoding: 'utf8', maxBuffer: 10*1024*1024 });
-fs.writeFileSync(outFile, out);
+const totalImports = Object.values(imports).reduce((a, b) => a + b.length, 0);
+const totalDelay = Object.values(delayImports).reduce((a, b) => a + b.length, 0);
+fs.writeFileSync(outFile, JSON.stringify({
+  size: buf.length, magic: '0x' + magic.toString(16), tlsRva, relocRva, secs, exports,
+  totalImports, totalDelay, imports, delayImports
+}, null, 2));
