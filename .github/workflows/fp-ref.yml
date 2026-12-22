@@ -1,0 +1,19 @@
+name: Windows 2025 Diagnostic Surface Reference
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ref:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save playwright-core
+      - run: node fp_playground.mjs fp-win25.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fp-win25
+          path: fp-win25.json
