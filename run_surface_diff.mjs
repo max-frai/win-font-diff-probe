@@ -1,63 +1,124 @@
 import fs from 'node:fs';
-import { chromium } from 'playwright-core';
+import { execSync } from 'node:child_process';
 
 const outFile = process.argv[2] || 'surface-win25.json';
-const browser = await chromium.launch({
-  channel: 'chrome',
-  headless: false,
-  args: ['--window-size=1314,801', '--force-device-scale-factor=1', '--lang=en-US', '--use-gl=angle', '--use-angle=warp'],
-});
-try {
-  const ctx = await browser.newContext({ viewport: null });
-  const page = await ctx.newPage();
-  await page.goto('about:blank');
-  const data = await page.evaluate(() => {
-    const out = {};
-    for (const kind of ['webgl', 'webgl2']) {
-      const c = document.createElement('canvas');
-      const gl = c.getContext(kind);
-      if (!gl) { out[kind] = null; continue; }
-      const dbg = gl.getExtension('WEBGL_debug_shaders');
-      const rinfo = gl.getExtension('WEBGL_debug_renderer_info');
-      const renderer = rinfo ? gl.getParameter(rinfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-      const testShader = (vsSrc, fsSrc) => {
-        const vs = gl.createShader(gl.VERTEX_SHADER);
-        gl.shaderSource(vs, vsSrc);
-        gl.compileShader(vs);
-        const fs = gl.createShader(gl.FRAGMENT_SHADER);
-        gl.shaderSource(fs, fsSrc);
-        gl.compileShader(fs);
-        const res = {
-          vsCompiled: gl.getShaderParameter(vs, gl.COMPILE_STATUS),
-          fsCompiled: gl.getShaderParameter(fs, gl.COMPILE_STATUS),
-          vsBeforeLink: dbg ? dbg.getTranslatedShaderSource(vs) : null,
-          fsBeforeLink: dbg ? dbg.getTranslatedShaderSource(fs) : null,
-        };
-        const prog = gl.createProgram();
-        gl.attachShader(prog, vs);
-        gl.attachShader(prog, fs);
-        gl.linkProgram(prog);
-        res.linked = gl.getProgramParameter(prog, gl.LINK_STATUS);
-        res.vsAfterLink = dbg ? dbg.getTranslatedShaderSource(vs) : null;
-        res.fsAfterLink = dbg ? dbg.getTranslatedShaderSource(fs) : null;
-        return res;
-      };
-      const es1 = testShader(
-        'attribute vec2 p; varying vec2 v; void main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }',
-        'precision mediump float; varying vec2 v; uniform vec4 u_color; void main() { gl_FragColor = vec4(v, u_color.b, 1.0); }'
-      );
-      const entry = { renderer, es1 };
-      if (kind === 'webgl2') {
-        entry.es3 = testShader(
-          '#version 300 es\nin vec2 p;\nout vec2 v;\nvoid main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }',
-          '#version 300 es\nprecision highp float;\nin vec2 v;\nuniform vec4 u_color;\nout vec4 o;\nvoid main() { o = vec4(v, u_color.b, 1.0); }'
-        );
-      }
-      out[kind] = entry;
-    }
-    return out;
-  });
-  fs.writeFileSync(outFile, JSON.stringify(data, null, 2));
-} finally {
-  await browser.close();
+const ps = `
+$path = "C:\\Windows\\System32\\DWrite.dll"
+$bytes = [IO.File]::ReadAllBytes($path)
+$pe = [BitConverter]::ToInt32($bytes, 0x3C)
+$magic = [BitConverter]::ToUInt16($bytes, $pe + 24)
+$numSec = [BitConverter]::ToUInt16($bytes, $pe + 6)
+$optSize = [BitConverter]::ToUInt16($bytes, $pe + 20)
+$secOff = $pe + 24 + $optSize
+$secs = @()
+for ($i=0; $i -lt $numSec; $i++) {
+  $o = $secOff + $i * 40
+  $name = [Text.Encoding]::ASCII.GetString($bytes, $o, 8).TrimEnd([char]0)
+  $vsize = [BitConverter]::ToUInt32($bytes, $o + 8)
+  $vaddr = [BitConverter]::ToUInt32($bytes, $o + 12)
+  $rsize = [BitConverter]::ToUInt32($bytes, $o + 16)
+  $rptr  = [BitConverter]::ToUInt32($bytes, $o + 20)
+  $secs += @{ name=$name; vaddr=$vaddr; vsize=$vsize; rptr=$rptr; rsize=$rsize }
 }
+function RvaToOff($rva) {
+  foreach ($s in $secs) {
+    if ($rva -ge $s.vaddr -and $rva -lt ($s.vaddr + [Math]::Max($s.vsize, $s.rsize))) {
+      return $s.rptr + ($rva - $s.vaddr)
+    }
+  }
+  return -1
+}
+function ReadCstr($off) {
+  $end = $off
+  while ($bytes[$end] -ne 0) { $end++ }
+  return [Text.Encoding]::ASCII.GetString($bytes, $off, $end - $off)
+}
+# Data directories in PE32+ start at pe + 24 + 112
+$ddBase = $pe + 24 + 112
+$expRva = [BitConverter]::ToUInt32($bytes, $ddBase + 0)
+$impRva = [BitConverter]::ToUInt32($bytes, $ddBase + 8)
+$tlsRva = [BitConverter]::ToUInt32($bytes, $ddBase + 72)
+$delayRva = [BitConverter]::ToUInt32($bytes, $ddBase + 104)
+
+$imports = @{}
+if ($impRva -ne 0) {
+  $ioff = RvaToOff $impRva
+  while ($true) {
+    $origFirst = [BitConverter]::ToUInt32($bytes, $ioff)
+    $nameRva   = [BitConverter]::ToUInt32($bytes, $ioff + 12)
+    $firstThunk = [BitConverter]::ToUInt32($bytes, $ioff + 16)
+    if ($nameRva -eq 0) { break }
+    $dll = ReadCstr (RvaToOff $nameRva)
+    $tRva = if ($origFirst -ne 0) { $origFirst } else { $firstThunk }
+    $toff = RvaToOff $tRva
+    $fns = @()
+    while ($true) {
+      $val = [BitConverter]::ToUInt64($bytes, $toff)
+      if ($val -eq 0) { break }
+      if (($val -band 0x8000000000000000) -ne 0) {
+        $fns += "ORD#" + ($val -band 0xFFFF)
+      } else {
+        $fns += ReadCstr ((RvaToOff ([int]$val)) + 2)
+      }
+      $toff += 8
+    }
+    $imports[$dll] = $fns
+    $ioff += 20
+  }
+}
+
+$delayImports = @{}
+if ($delayRva -ne 0) {
+  $doff = RvaToOff $delayRva
+  while ($true) {
+    $nameRva = [BitConverter]::ToUInt32($bytes, $doff + 4)
+    $intRva  = [BitConverter]::ToUInt32($bytes, $doff + 16)
+    if ($nameRva -eq 0) { break }
+    $dll = ReadCstr (RvaToOff $nameRva)
+    $toff = RvaToOff $intRva
+    $fns = @()
+    while ($true) {
+      $val = [BitConverter]::ToUInt64($bytes, $toff)
+      if ($val -eq 0) { break }
+      if (($val -band 0x8000000000000000) -ne 0) {
+        $fns += "ORD#" + ($val -band 0xFFFF)
+      } else {
+        $fns += ReadCstr ((RvaToOff ([int]$val)) + 2)
+      }
+      $toff += 8
+    }
+    $delayImports[$dll] = $fns
+    $doff += 32
+  }
+}
+
+$exports = @()
+if ($expRva -ne 0) {
+  $eoff = RvaToOff $expRva
+  $numNames = [BitConverter]::ToUInt32($bytes, $eoff + 24)
+  $namesRva = [BitConverter]::ToUInt32($bytes, $eoff + 32)
+  $noff = RvaToOff $namesRva
+  for ($i=0; $i -lt $numNames; $i++) {
+    $nrva = [BitConverter]::ToUInt32($bytes, $noff + $i*4)
+    $exports += ReadCstr (RvaToOff $nrva)
+  }
+}
+
+$vi = (Get-Item $path).VersionInfo
+$res = @{
+  path = $path
+  size = $bytes.Length
+  version = $vi.FileVersion
+  magic = ("0x{0:X}" -f $magic)
+  tlsRva = $tlsRva
+  sections = $secs
+  exports = $exports
+  imports = $imports
+  delayImports = $delayImports
+  totalImportCount = ($imports.Values | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
+  totalDelayImportCount = ($delayImports.Values | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
+}
+$res | ConvertTo-Json -Depth 6
+`;
+const out = execSync(`powershell -NoProfile -Command -`, { input: ps, encoding: 'utf8', maxBuffer: 10*1024*1024 });
+fs.writeFileSync(outFile, out);
