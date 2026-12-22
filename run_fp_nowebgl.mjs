@@ -1,15 +1,17 @@
 import fs from "node:fs";
 import { chromium } from "playwright-core";
+import { SATURN_CANVAS_TEXT, SATURN_CANVAS_GEOM } from "./saturn_canvas_payload.mjs";
 
 const outPath = process.argv[2] || "fp-win25-nowebgl.json";
 
-async function runFpTest(name, extraArgs) {
+async function runCase(name, initScript, extraArgs = []) {
   const browser = await chromium.launch({
     channel: "chrome",
     headless: false,
     args: ["--force-device-scale-factor=1", "--window-size=1314,801", ...extraArgs],
   });
   const ctx = await browser.newContext({ viewport: { width: 1314, height: 801 }, deviceScaleFactor: 1 });
+  if (initScript) await ctx.addInitScript(initScript);
   const page = await ctx.newPage();
   await page.goto("https://demo.fingerprint.com/playground", { waitUntil: "domcontentloaded", timeout: 45000 });
   let snap = null;
@@ -23,74 +25,70 @@ async function runFpTest(name, extraArgs) {
   }
   const full = snap?.pres?.find((t) => t.includes("tampering_ml_score")) || "";
   const summary = {};
-  for (const k of ["tampering", "tampering_ml_score", "anomaly_score", "anti_detect_browser", "suspect_score", "virtual_machine_ml_score", "bot", "bot_type", "renderer_unmasked", "font_hash"]) {
+  for (const k of ["tampering", "tampering_ml_score", "anomaly_score", "anti_detect_browser", "suspect_score", "virtual_machine_ml_score", "renderer_unmasked", "font_hash"]) {
     const m = full.match(new RegExp(`${k}:\\s*(".*?"|[0-9.eE+-]+|true|false|null)`));
     if (m) summary[k] = m[1];
   }
-  // Also inspect window/nav/doc extra keys + webgl + webgpu + speech
-  const surface = await page.evaluate(async () => {
-    const o = {
-      winHasGPUResTable: "GPUResourceTable" in window,
-      winHasSubgroupMatrix: "GPUSubgroupMatrixConfig" in window,
-      winHasFence: "Fence" in window,
-      docHasTopics: "browsingTopics" in Document.prototype,
-      navHasGPC: "globalPrivacyControl" in Navigator.prototype,
-      heap: performance.memory?.jsHeapSizeLimit || null,
-      hc: navigator.hardwareConcurrency,
-      dm: navigator.deviceMemory,
-      voicesCount: speechSynthesis.getVoices().length,
-      localVoicesCount: speechSynthesis.getVoices().filter(v => v.localService).length,
-    };
-    const g1 = document.createElement("canvas").getContext("webgl");
-    const g2 = document.createElement("canvas").getContext("webgl2");
-    if (g1) o.gl1Exts = (g1.getSupportedExtensions() || []).length;
-    if (g2) { o.gl2Exts = (g2.getSupportedExtensions() || []).length; o.maxSamples = g2.getParameter(g2.MAX_SAMPLES); }
-    return o;
-  });
+  const cm = full.match(/canvas:\s*\{([^}]+)\}/);
+  if (cm) summary.canvas = cm[1].slice(0, 120);
   await browser.close();
-  console.log(`FP [${name}]:`, JSON.stringify({ summary, surface }));
-  return { name, summary, surface };
+  console.log(`CASE [${name}]:`, JSON.stringify(summary));
+  return { name, summary };
 }
 
-const saturnDisableFeatures =
-  "WebUIOmniboxPopup,WebUIOmniboxAimPopup,WebUIOmniboxFullPopup,OverlayScrollbar,FluentOverlayScrollbar," +
-  "EnableHangWatcher,EnableHangWatcherOnGpuProcess,RendererHangWatcher,PreloadTopChromeWebUI,PreloadTopChromeWebUIHideWhenReady," +
-  "HeapProfilerReporting,SamplingProfilerReporting,SegmentationPlatform,SegmentationPlatformUkmEngine,SegmentationPlatformWriteUmaToSqlDb," +
-  "HistoryClustersOnDeviceClustering,HistoryClustersNavigationContextClustering,NavigationPredictor,LoadingPredictorUseLocalPredictions," +
-  "PreconnectToSearch,TabHoverCardImages,LensOverlay,ScreenAIMainContentExtractionEnabled,ScreenAIOCREnabled,ContextualTasksSidePanel," +
-  "ReadAnythingWithReadability,HighFramerateRequestFromClient,AudioServiceOutOfProcess,UseZstdForParkableStrings,HttpCacheZstdCompression," +
-  "DnsOverHttpsUpgrade,NetworkErrorLogging,Reporting,EncryptedReporting,EncryptedReportingPipeline," +
-  "PartitionAllocSchedulerLoopQuarantine,PartitionAllocWithAdvancedChecks,PartitionAllocEventuallyZeroFreedMemory," +
-  "Btm,HeavyAdIntervention,HeavyAdPrivacyMitigations,HistoryEmbeddings,ShoppingList,PriceInsights,DiscountAutofill,MerchantTrust,Compose," +
-  "MemorySaver,RendererSideContentDecoding,PersistentHistograms,EnforcePrivacySandboxAttestations,PrivacySandboxAdPrivacyUxDeprecation," +
-  "ProtectedAudienceDeprecation,PartitionConnectionsByNetworkIsolationKey,SplitHostCacheByNetworkAnonymizationKey,PartitionNetworkStateByNetworkAnonymizationKey";
-const saturnEnableFeatures =
-  "WebBluetooth,LazyParseInlineStyleSheets,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIsM1Override,BrowsingTopics," +
-  "InterestGroupStorage,Fledge,AdInterestGroupAPI,SharedStorageAPI,V8ReduceConcurrentMarkingTasks,ConstructableStylesheetCache," +
-  "PreventDuplicateImageDecodes,ClientSideDetectionKillswitch,PartitionAllocLargeThreadCacheSize,PartitionAllocLargeEmptySlotSpanRing," +
-  "InMemoryCodeCache,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes";
+const noopProxy = `(() => {
+  const orig = HTMLCanvasElement.prototype.toDataURL;
+  HTMLCanvasElement.prototype.toDataURL = new Proxy(orig, {
+    apply(t, ta, a) { return Reflect.apply(t, ta, a); }
+  });
+})();`;
+
+const saturnCanvasOnly = `(() => {
+  const T = ${JSON.stringify(SATURN_CANVAS_TEXT)};
+  const orig = HTMLCanvasElement.prototype.toDataURL;
+  HTMLCanvasElement.prototype.toDataURL = new Proxy(orig, {
+    apply(t, ta, a) {
+      if (ta && ta.width === 240 && ta.height === 60) return T;
+      return Reflect.apply(t, ta, a);
+    }
+  });
+})();`;
+
+const saturnCanvasBoth = `(() => {
+  const T = ${JSON.stringify(SATURN_CANVAS_TEXT)};
+  const G = ${JSON.stringify(SATURN_CANVAS_GEOM)};
+  const orig = HTMLCanvasElement.prototype.toDataURL;
+  HTMLCanvasElement.prototype.toDataURL = new Proxy(orig, {
+    apply(t, ta, a) {
+      if (ta && ta.width === 240 && ta.height === 60) return T;
+      if (ta && ta.width === 122 && ta.height === 110) return G;
+      return Reflect.apply(t, ta, a);
+    }
+  });
+})();`;
+
+// Also test real Win25 claiming Intel UHD 0x46A3 D3D11 + Saturn's 33 GL1 / 29 GL2 extensions (missing the 4 exts)
+const saturnWebglExts = `(() => {
+  const drop = new Set(['EXT_shader_texture_lod','WEBGL_polygon_mode','OVR_multiview2','WEBGL_provoking_vertex']);
+  for (const P of [WebGLRenderingContext.prototype, WebGL2RenderingContext.prototype]) {
+    const oE = P.getSupportedExtensions;
+    P.getSupportedExtensions = new Proxy(oE, {
+      apply(t, ta, a) { return (Reflect.apply(t, ta, a) || []).filter(x => !drop.has(x)); }
+    });
+    const oP = P.getParameter;
+    P.getParameter = new Proxy(oP, {
+      apply(t, ta, a) {
+        if (a[0] === 37445) return 'Google Inc. (Intel)';
+        if (a[0] === 37446) return 'ANGLE (Intel, Intel(R) UHD Graphics (0x000046A3) Direct3D11 vs_5_0 ps_5_0, D3D11)';
+        return Reflect.apply(t, ta, a);
+      }
+    });
+  }
+})();`;
 
 const results = [];
-results.push(await runFpTest("W0_STOCK_WIN25", []));
-results.push(await runFpTest("W1_SATURN_ALL_FLAGS", [
-  "--enable-unsafe-webgpu",
-  "--disable-gpu-compositing",
-  "--disable-gpu-rasterization",
-  "--disable-gpu-shader-disk-cache",
-  `--disable-features=${saturnDisableFeatures}`,
-  `--enable-features=${saturnEnableFeatures}`,
-  "--js-flags=--wasm-tiering-budget=52000000 --min-semi-space-size=16 --max-semi-space-size=64 --no-flush-bytecode",
-  "--disable-site-isolation-trials",
-  "--renderer-process-limit=3",
-]));
-results.push(await runFpTest("W2_UNSAFE_WEBGPU_AND_TOPICS", [
-  "--enable-unsafe-webgpu",
-  "--enable-features=BrowsingTopics,PrivacySandboxAdsAPIsOverride,PrivacySandboxAdsAPIsM1Override,InterestGroupStorage,Fledge,AdInterestGroupAPI,SharedStorageAPI",
-]));
-results.push(await runFpTest("W3_CPU_COMPOSITE_AND_JSFLAGS", [
-  "--disable-gpu-compositing",
-  "--disable-gpu-rasterization",
-  "--js-flags=--wasm-tiering-budget=52000000 --min-semi-space-size=16 --max-semi-space-size=64 --no-flush-bytecode",
-]));
+results.push(await runCase("R0_NOOP_PROXY_CONTROL", noopProxy));
+results.push(await runCase("R1_REAL_WIN25_PLUS_SATURN_CANVAS_TEXT", saturnCanvasOnly));
+results.push(await runCase("R2_REAL_WIN25_PLUS_SATURN_CANVAS_TEXT_AND_GEOM", saturnCanvasBoth));
+results.push(await runCase("R3_REAL_WIN25_PLUS_SATURN_WEBGL_MISSING4", saturnWebglExts));
 fs.writeFileSync(outPath, JSON.stringify({ results }, null, 2));
-console.log("Saved", outPath);
