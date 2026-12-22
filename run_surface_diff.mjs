@@ -230,7 +230,7 @@ if (process.argv[1]?.endsWith("run_surface_diff.mjs")) {
   const browser = await chromium.launch({
     channel: "chrome",
     headless: false,
-    args: ["--window-size=1314,801", "--force-device-scale-factor=1", "--lang=en-US", "--use-gl=angle", "--use-angle=d3d11"],
+    args: ["--window-size=1314,801", "--force-device-scale-factor=1", "--lang=en-US", "--use-gl=angle", "--use-angle=warp", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader"],
   });
   try {
     const ctx = await browser.newContext({ viewport: { width: 1314, height: 801 }, deviceScaleFactor: 1 });
