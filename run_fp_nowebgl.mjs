@@ -109,15 +109,17 @@ const saturnEnableFeatures =
   "PreventDuplicateImageDecodes,ClientSideDetectionKillswitch,PartitionAllocLargeThreadCacheSize,PartitionAllocLargeEmptySlotSpanRing," +
   "InMemoryCodeCache,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes";
 
-const results = [];
-results.push(await runCase("N0_WIN25_NOT_BOT_CLEAN", null));
-results.push(await runCase("N1_WIN25_NOT_BOT_SATURN_CANVAS", saturnCanvasBoth));
-results.push(await runCase("N2_WIN25_NOT_BOT_SATURN_WEBGL", saturnWebglExts));
-results.push(await runCase("N3_WIN25_NOT_BOT_SATURN_FLAGS", null, [
+const saturnFlags = [
   "--enable-unsafe-webgpu", "--disable-gpu-compositing", "--disable-gpu-rasterization", "--disable-gpu-shader-disk-cache",
   `--disable-features=${saturnDisableFeatures}`, `--enable-features=${saturnEnableFeatures}`,
   "--js-flags=--wasm-tiering-budget=52000000 --min-semi-space-size=16 --max-semi-space-size=64 --no-flush-bytecode",
   "--disable-site-isolation-trials", "--renderer-process-limit=3",
-]));
-results.push(await runCase("N4_WIN25_NOT_BOT_LINUX_UA", null, [], true));
+];
+
+const results = [];
+results.push(await runCase("B0_WIN25_NOT_BOT_CLEAN", null, saturnFlags));
+results.push(await runCase("B1_WIN25_NOT_BOT_SATURN_CANVAS", saturnCanvasBoth, saturnFlags));
+results.push(await runCase("B2_WIN25_NOT_BOT_SATURN_WEBGL", saturnWebglExts, saturnFlags));
+results.push(await runCase("B3_WIN25_NOT_BOT_CANVAS_AND_WEBGL", saturnCanvasBoth + "\n" + saturnWebglExts, saturnFlags));
+results.push(await runCase("B4_WIN25_NOT_BOT_LINUX_UA", null, saturnFlags, true));
 fs.writeFileSync(outPath, JSON.stringify({ results }, null, 2));
