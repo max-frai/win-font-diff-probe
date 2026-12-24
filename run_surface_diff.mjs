@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import { chromium } from "playwright-core";
-import { PHASE5_DEEP_PROBE } from "./phase5_deep_probe.mjs";
+import { MEGA_DIFF_PROBE } from "./mega_diff_probe.mjs";
 
 const outFile = process.argv[2] || "surface-win25.json";
 const srv = http.createServer((req, res) => {
@@ -26,9 +26,9 @@ try {
   const ctx = await browser.newContext({ viewport: null });
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
-  const data = await page.evaluate(`(${PHASE5_DEEP_PROBE})()`);
-  fs.writeFileSync(outFile, JSON.stringify(data, null, 2));
-  console.log("Wrote", outFile, "keys=", Object.keys(data));
+  const data = await page.evaluate(`(${MEGA_DIFF_PROBE})()`);
+  fs.writeFileSync(outFile, JSON.stringify(data));
+  console.log("Wrote", outFile, "bytes=", fs.statSync(outFile).size, "elapsedMs=", data.elapsedMs);
 } finally {
   await browser.close();
   srv.close();
