@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <dwrite_2.h>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
