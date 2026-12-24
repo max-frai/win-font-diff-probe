@@ -514,7 +514,7 @@ export const DEEP_PLATFORM_DIFF = String.raw`async function DEEP_PLATFORM_DIFF(o
       localCount: vs.filter(v => v.localService).length,
       remoteCount: vs.filter(v => !v.localService).length,
       defaultVoice: vs.find(v => v.default)?.name || null,
-      localNames: vs.filter(v => v.localService).map(v => `${v.name} (${v.lang})`).sort(),
+      localNames: vs.filter(v => v.localService).map(v => v.name + " (" + v.lang + ")").sort(),
     };
   });
 
@@ -533,8 +533,8 @@ export const DEEP_PLATFORM_DIFF = String.raw`async function DEEP_PLATFORM_DIFF(o
   });
 
   const rtcCaps = safeSync(() => ({
-    videoCodecs: (RTCRtpSender.getCapabilities("video")?.codecs || []).map(c => `${c.mimeType}|${c.sdpFmtpLine || ""}`).sort(),
-    audioCodecs: (RTCRtpSender.getCapabilities("audio")?.codecs || []).map(c => `${c.mimeType}/${c.clockRate}/${c.channels || ""}`).sort(),
+    videoCodecs: (RTCRtpSender.getCapabilities("video")?.codecs || []).map(c => c.mimeType + "|" + (c.sdpFmtpLine || "")).sort(),
+    audioCodecs: (RTCRtpSender.getCapabilities("audio")?.codecs || []).map(c => c.mimeType + "/" + c.clockRate + "/" + (c.channels || "")).sort(),
   }));
 
   const webCodecs = await safe(async () => {
