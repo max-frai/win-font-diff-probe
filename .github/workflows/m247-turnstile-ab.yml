@@ -6,7 +6,7 @@ on:
 jobs:
   observe:
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,6 +16,7 @@ jobs:
       - run: node run_m247_turnstile_ab.mjs m247-ab-win25.json
         env:
           M247_PROBE_PROXY: ${{ secrets.M247_PROBE_PROXY }}
+          RESI_PROBE_PROXY: ${{ secrets.RESI_PROBE_PROXY }}
       - uses: actions/upload-artifact@v4
         with:
           name: m247-ab-win25
