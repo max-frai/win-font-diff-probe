@@ -1,0 +1,22 @@
+name: Windows 2025 M247 Turnstile A/B Observation
+
+on:
+  workflow_dispatch:
+
+jobs:
+  observe:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save playwright-core
+      - run: node run_m247_turnstile_ab.mjs m247-ab-win25.json
+        env:
+          M247_PROBE_PROXY: ${{ secrets.M247_PROBE_PROXY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m247-ab-win25
+          path: m247-ab-win25.json
