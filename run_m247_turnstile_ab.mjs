@@ -1,226 +1,144 @@
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { chromium } from "playwright-core";
 
-function parseProxy(raw) {
-  if (!raw) return null;
-  const u = new URL(raw);
-  return {
-    server: `${u.protocol}//${u.hostname}:${u.port}`,
-    username: decodeURIComponent(u.username),
-    password: decodeURIComponent(u.password),
-  };
-}
+const outFile = process.argv[2] || "m247-ab-win25.json";
+const rawSecret = process.env.M247_PROBE_PROXY || "";
+if (!rawSecret) throw new Error("Missing M247_PROBE_PROXY tunnel payload");
+const cfg = JSON.parse(Buffer.from(rawSecret, "base64").toString("utf8"));
 
-const SAMPLE_TEXT =
-  "Over the past decade, municipal transit agencies across North America have quietly replaced paper fare cards with contactless account-based ticketing systems. While the transition reduced boarding delays during rush hour, it also forced operators to rethink cash accessibility for unbanked commuters. Several cities addressed this gap by installing retail reload kiosks at neighborhood grocery stores and capping daily fares automatically so occasional riders never pay more than monthly pass holders. Early ridership audits suggest that fare capping increased off-peak weekend trips by nearly twelve percent without eroding overall farebox recovery.";
+const runPs = (cmd) =>
+  execFileSync("pwsh", ["-NoProfile", "-Command", cmd], { stdio: "inherit" });
 
-function attachNetRecorder(page) {
-  const rec = {
-    docResponses: [],
-    apiResponses: [],
-    cfEvents: [],
-    wafEvents: [],
-    wsUrls: [],
-    failedReqs: [],
-  };
-  page.on("response", async (res) => {
-    const url = res.url();
-    const st = res.status();
-    const rt = res.request().resourceType();
-    if (rt === "document") {
-      rec.docResponses.push({ status: st, url: url.slice(0, 160) });
-    }
-    if (/stGetAI|stGetFreeWebsiteOverview|ai-scan\/submit/i.test(url)) {
-      let snippet = "";
-      try { snippet = (await res.text()).slice(0, 140); } catch {}
-      rec.apiResponses.push({ status: st, method: res.request().method(), url: url.slice(0, 140), snippet });
-    }
-    if (/challenges\.cloudflare\.com/i.test(url)) {
-      rec.cfEvents.push({ status: st, method: res.request().method(), url: url.slice(0, 140) });
-    }
-    if (/awswaf\.com|token\.awswaf|captcha\.awswaf|mp_verify/i.test(url)) {
-      rec.wafEvents.push({ status: st, method: res.request().method(), url: url.slice(0, 140) });
-    }
+console.log("=== 1) Windows & Chrome version ===");
+runPs(`[System.Environment]::OSVersion.VersionString; (Get-Item "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe").VersionInfo.ProductVersion`);
+
+console.log("=== 2) Install & start TightVNC in Session 1 (loopback-only) ===");
+runPs(`
+  choco install tightvnc -y --no-progress --limit-output
+  $reg = "HKCU:\\Software\\TightVNC\\Server"
+  New-Item -Path $reg -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "RfbPort" -Value 5900 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "LoopbackOnly" -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "AllowLoopback" -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "UseVncAuthentication" -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "AcceptHttpConnections" -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "BlockRemoteInput" -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "RunControlInterface" -Value 0 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $reg -Name "QueryAcceptOnTimeout" -Value 1 -PropertyType DWord -Force | Out-Null
+  Stop-Service -Name tvnserver -ErrorAction SilentlyContinue
+  Set-Service -Name tvnserver -StartupType Manual -ErrorAction SilentlyContinue
+  Start-Process -FilePath "C:\\Program Files\\TightVNC\\tvnserver.exe" -ArgumentList "-run"
+  Start-Sleep -Seconds 2
+  $l = Get-NetTCPConnection -LocalPort 5900 -State Listen -ErrorAction SilentlyContinue
+  if (-not $l) { throw "TightVNC not listening on 5900" }
+  Write-Host "TightVNC listening on 127.0.0.1:5900"
+`);
+
+console.log("=== 3) Open restricted SSH tunnel (18800 proxy in, 18805 VNC out) ===");
+const sshDir = path.join(os.tmpdir(), "vnc-ssh");
+fs.mkdirSync(sshDir, { recursive: true });
+const keyPath = path.join(sshDir, "id_ed25519");
+const khPath = path.join(sshDir, "known_hosts");
+fs.writeFileSync(keyPath, cfg.key.trim() + "\n", { encoding: "utf8" });
+fs.writeFileSync(khPath, cfg.hostKey.trim() + "\n", { encoding: "utf8" });
+execFileSync("icacls", [keyPath, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:(R)`], { stdio: "ignore" });
+
+const sshProc = spawn(
+  "ssh.exe",
+  [
+    "-o", "BatchMode=yes",
+    "-o", "StrictHostKeyChecking=yes",
+    "-o", `UserKnownHostsFile=${khPath}`,
+    "-o", "ServerAliveInterval=15",
+    "-o", "ExitOnForwardFailure=yes",
+    "-i", keyPath,
+    "-N",
+    "-L", "127.0.0.1:18800:127.0.0.1:18800",
+    "-R", "127.0.0.1:18805:127.0.0.1:5900",
+    `root@${cfg.host}`,
+  ],
+  { stdio: "inherit" }
+);
+await new Promise((r) => setTimeout(r, 3000));
+if (sshProc.exitCode !== null) throw new Error("SSH tunnel failed: " + sshProc.exitCode);
+
+const ipInfo = execFileSync("curl.exe", ["-s", "--max-time", "8", "-x", "http://127.0.0.1:18800", "https://ipinfo.io/json"], { encoding: "utf8" });
+console.log("PROXY_EGRESS:", ipInfo.replace(/\s+/g, " "));
+
+console.log("=== 4) Quick local-only timer/window parity probe (real Win25 Chrome) ===");
+const srv = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/html" });
+  res.end("<!doctype html><html><body>ok</body></html>");
+});
+await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+const port = srv.address().port;
+const browser = await chromium.launch({
+  executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  headless: false,
+  args: ["--no-first-run", "--no-default-browser-check", "--window-size=1280,800", "--window-position=20,20"],
+});
+const page = await browser.newPage();
+await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
+const parity = await page.evaluate(async () => {
+  const rafTs = [];
+  await new Promise((done) => {
+    let n = 0;
+    const step = (ts) => { rafTs.push(ts); if (++n >= 20) done(); else requestAnimationFrame(step); };
+    requestAnimationFrame(step);
   });
-  page.on("websocket", (ws) => {
-    if (/cloudflare|awswaf/i.test(ws.url())) {
-      rec.wsUrls.push(ws.url().slice(0, 160));
-    }
-  });
-  page.on("requestfailed", (req) => {
-    const url = req.url();
-    if (/ahrefs|similarweb|cloudflare|awswaf/i.test(url)) {
-      rec.failedReqs.push({ err: req.failure()?.errorText || "failed", url: url.slice(0, 120) });
-    }
-  });
-  return rec;
-}
-
-async function inspectTurnstileDom(page) {
-  return page.evaluate(() => {
-    const iframes = [...document.querySelectorAll("iframe[src*='challenges.cloudflare.com'], iframe[title*='Cloudflare']")].map((f) => {
-      const r = f.getBoundingClientRect();
-      const cs = getComputedStyle(f);
-      return { w: Math.round(r.width), h: Math.round(r.height), vis: cs.visibility };
-    });
-    const inputs = [...document.querySelectorAll("input[name='cf-turnstile-response']")].map((el) => (el.value || "").length);
-    const btn = document.querySelector("form button[type=submit]");
-    return { iframeCount: iframes.length, iframes, cfResponseLens: inputs, submitDisabled: btn ? !!btn.disabled : null };
-  });
-}
-
-async function checkEgress(page) {
-  const out = {};
-  try {
-    await page.goto("https://1.1.1.1/cdn-cgi/trace", { waitUntil: "domcontentloaded", timeout: 20000 });
-    const txt = await page.evaluate(() => document.body?.innerText || "");
-    for (const line of txt.split("\n")) {
-      const [k, v] = line.split("=");
-      if (k && v) out[k.trim()] = v.trim();
-    }
-  } catch (e) { out.traceErr = String(e?.message || e); }
-  try {
-    await page.goto("http://ip-api.com/json?fields=query,countryCode,org,as", { waitUntil: "domcontentloaded", timeout: 15000 });
-    out.ipApi = JSON.parse(await page.evaluate(() => document.body?.innerText || "{}"));
-  } catch (e) { out.ipApiErr = String(e?.message || e); }
-  return out;
-}
-
-async function runSuite(label, proxy) {
-  const res = { label, egressStart: null, egressEnd: null, chromeInfo: null, tests: {} };
-  const browser = await chromium.launch({
-    channel: "chrome",
-    headless: false,
-    proxy,
-    ignoreDefaultArgs: ["--enable-automation"],
-    args: ["--disable-blink-features=AutomationControlled", "--force-device-scale-factor=1", "--window-size=1366,820"],
-  });
-  try {
-    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, deviceScaleFactor: 1 });
-    const p0 = await ctx.newPage();
-    res.egressStart = await checkEgress(p0);
-    res.chromeInfo = await p0.evaluate(() => ({
-      ua: navigator.userAgent,
-      webdriver: navigator.webdriver,
-      hasGpu: !!navigator.gpu,
-    }));
-    await p0.close();
-
-    // 1. Ahrefs AI Content Detector (passive observation — NO clicking Turnstile!)
-    {
-      const page = await ctx.newPage();
-      const rec = attachNetRecorder(page);
-      const t0 = Date.now();
-      const t = { ok: false };
-      try {
-        await page.goto("https://ahrefs.com/writing-tools/ai-content-detector", { waitUntil: "domcontentloaded", timeout: 30000 });
-        await page.waitForSelector("textarea", { timeout: 20000 });
-        await page.waitForTimeout(1500);
-        const cky = page.locator('[data-cky-tag="accept-button"]');
-        if (await cky.isVisible().catch(() => false)) {
-          await cky.click().catch(() => {});
-          await page.waitForTimeout(400);
-        }
-        await page.fill("textarea", SAMPLE_TEXT);
-        await page.waitForTimeout(600);
-        await page.click("form button[type=submit]", { timeout: 10000 });
-        for (let i = 0; i < 20; i++) {
-          await page.waitForTimeout(1000);
-          if (rec.apiResponses.length > 0) break;
-        }
-        t.domAfter = await inspectTurnstileDom(page);
-        t.ok = rec.apiResponses.some((r) => r.status === 200);
-      } catch (e) { t.error = String(e?.message || e); }
-      t.elapsedMs = Date.now() - t0;
-      t.net = rec;
-      res.tests.ai_detect_ahrefs = t;
-      await page.close();
-    }
-
-    // 2. Ahrefs Website Authority Checker (passive observation — NO clicking Turnstile!)
-    {
-      const page = await ctx.newPage();
-      const rec = attachNetRecorder(page);
-      const t0 = Date.now();
-      const t = { ok: false };
-      try {
-        await page.goto("https://ahrefs.com/website-authority-checker", { waitUntil: "domcontentloaded", timeout: 30000 });
-        await page.waitForSelector("form input[type=text]", { timeout: 20000 });
-        await page.waitForTimeout(1200);
-        await page.fill("form input[type=text]", "example.com");
-        await page.waitForTimeout(500);
-        await page.click("form button[type=submit]", { timeout: 10000 });
-        for (let i = 0; i < 20; i++) {
-          await page.waitForTimeout(1000);
-          if (rec.apiResponses.length > 0) break;
-        }
-        t.domAfter = await inspectTurnstileDom(page);
-        t.ok = rec.apiResponses.some((r) => r.status === 200);
-      } catch (e) { t.error = String(e?.message || e); }
-      t.elapsedMs = Date.now() - t0;
-      t.net = rec;
-      res.tests.ahrefs_authority = t;
-      await page.close();
-    }
-
-    // 3. Similarweb (observe AWS WAF)
-    {
-      const page = await ctx.newPage();
-      const rec = attachNetRecorder(page);
-      const t0 = Date.now();
-      const t = { ok: false };
-      try {
-        const resp = await page.goto("https://www.similarweb.com/website/openai.com/competitors/", { waitUntil: "domcontentloaded", timeout: 30000 });
-        t.initialStatus = resp?.status() ?? null;
-        await page.waitForTimeout(10000);
-        const cookies = await ctx.cookies("https://www.similarweb.com");
-        t.wafCookies = cookies.filter((c) => /waf|aws/i.test(c.name)).map((c) => ({ name: c.name, len: c.value.length }));
-        t.title = await page.title();
-        t.ok = t.initialStatus === 200 || (rec.docResponses.some((d) => d.status === 200 && /similarweb\.com\/website/.test(d.url)));
-      } catch (e) { t.error = String(e?.message || e); }
-      t.elapsedMs = Date.now() - t0;
-      t.net = rec;
-      res.tests.similarweb = t;
-      await page.close();
-    }
-
-    const pEnd = await ctx.newPage();
-    res.egressEnd = await checkEgress(pEnd);
-    await pEnd.close();
-  } finally {
-    await browser.close();
+  const rafD = [];
+  for (let i = 1; i < rafTs.length; i++) rafD.push(+(rafTs[i] - rafTs[i - 1]).toFixed(3));
+  rafD.sort((a, b) => a - b);
+  const st0 = [], st1 = [], mc = [];
+  for (let i = 0; i < 8; i++) {
+    let t0 = performance.now(); await new Promise((r) => setTimeout(r, 0)); st0.push(+(performance.now() - t0).toFixed(3));
+    t0 = performance.now(); await new Promise((r) => setTimeout(r, 1)); st1.push(+(performance.now() - t0).toFixed(3));
+    const ch = new MessageChannel(); t0 = performance.now();
+    await new Promise((r) => { ch.port1.onmessage = () => r(); ch.port2.postMessage(1); });
+    mc.push(+(performance.now() - t0).toFixed(3));
   }
-  return res;
-}
+  return {
+    ua: navigator.userAgent,
+    timeOrigin: performance.timeOrigin,
+    timeOriginFrac: +(performance.timeOrigin % 1).toFixed(4),
+    rafMedian: rafD[Math.floor(rafD.length / 2)],
+    st0, st1,
+    mcMedian: mc.sort((a, b) => a - b)[4],
+    screen: { w: screen.width, h: screen.height, aw: screen.availWidth, ah: screen.availHeight },
+    win: { ow: outerWidth, oh: outerHeight, iw: innerWidth, ih: innerHeight, chromeW: outerWidth - innerWidth, chromeH: outerHeight - innerHeight, sx: screenX, sy: screenY },
+  };
+});
+console.log("WIN25_TIMER_PARITY:", JSON.stringify(parity));
+fs.writeFileSync(outFile, JSON.stringify({ egress: JSON.parse(ipInfo), parity }, null, 2));
+await browser.close();
+srv.close();
 
-const m247 = parseProxy(process.env.M247_PROBE_PROXY || "");
-const resi = parseProxy(process.env.RESI_PROBE_PROXY || "");
-if (!m247) {
-  console.error("Missing M247_PROBE_PROXY");
-  process.exit(1);
-}
+console.log("=== 5) Launch clean real Windows 2025 Chrome through vpn-proton-1 (127.0.0.1:18800) ===");
+const udd = "C:\\temp\\win25-vnc-profile";
+fs.rmSync(udd, { recursive: true, force: true });
+fs.mkdirSync(udd, { recursive: true });
+spawn(
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  [
+    `--user-data-dir=${udd}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--window-size=1280,800",
+    "--window-position=10,10",
+    "--proxy-server=http://127.0.0.1:18800",
+    "--proxy-bypass-list=127.0.0.1,localhost",
+    "https://example.com/",
+  ],
+  { detached: true, stdio: "ignore" }
+).unref();
 
-const report = {
-  platform: process.platform,
-  startedAt: new Date().toISOString(),
-  runs: {},
-};
-report.runs.m247 = await runSuite("m247", m247);
-if (resi) {
-  report.runs.residential = await runSuite("residential", resi);
+console.log("VNC_READY_FOR_USER (keeping desktop alive for ~4.5 minutes)");
+for (let i = 0; i < 27; i++) {
+  if (sshProc.exitCode !== null) throw new Error("SSH tunnel dropped");
+  await new Promise((r) => setTimeout(r, 10000));
 }
-report.finishedAt = new Date().toISOString();
-
-const outPath = process.argv[2] || "m247-ab-win25.json";
-fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
-for (const [k, r] of Object.entries(report.runs)) {
-  console.log("=== RUN:", k, "===");
-  console.log(JSON.stringify({
-    webdriver: r.chromeInfo?.webdriver,
-    ipStart: r.egressStart?.ipApi || r.egressStart?.ip,
-    ipEnd: r.egressEnd?.ipApi || r.egressEnd?.ip,
-    ai_detect_ahrefs: { ok: r.tests.ai_detect_ahrefs?.ok, api: r.tests.ai_detect_ahrefs?.net?.apiResponses, pat: r.tests.ai_detect_ahrefs?.net?.cfEvents?.filter(e=>e.url.includes('/pat/')), dom: r.tests.ai_detect_ahrefs?.domAfter },
-    ahrefs_authority: { ok: r.tests.ahrefs_authority?.ok, api: r.tests.ahrefs_authority?.net?.apiResponses, pat: r.tests.ahrefs_authority?.net?.cfEvents?.filter(e=>e.url.includes('/pat/')), dom: r.tests.ahrefs_authority?.domAfter },
-    similarweb: { status: r.tests.similarweb?.initialStatus, ok: r.tests.similarweb?.ok, docs: r.tests.similarweb?.net?.docResponses, title: r.tests.similarweb?.title, wafCookies: r.tests.similarweb?.wafCookies },
-  }, null, 2));
-}
+sshProc.kill();
